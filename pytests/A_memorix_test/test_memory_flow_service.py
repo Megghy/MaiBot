@@ -739,3 +739,106 @@ def test_chat_summary_writeback_metadata_decodes_json_bytes_only():
 
     assert metadata == {"trigger_message_count": 7}
     assert invalid == {}
+
+
+@pytest.mark.asyncio
+async def test_person_fact_writeback_routes_section_and_drops_unresolved_context(monkeypatch):
+    stored_payloads: list[dict[str, object]] = []
+    user_message = SimpleNamespace(
+        message_id="user-1",
+        platform="qq",
+        user_id="10001",
+        processed_plain_text="我在上海当后端工程师，可能是我最近熬夜多吧",
+        message_info=SimpleNamespace(user_info=SimpleNamespace(user_id="10001")),
+    )
+
+    class FakePerson:
+        person_id = "person-target"
+        person_name = "测试用户"
+        nickname = "测试用户"
+        is_known = True
+
+    service = memory_flow_module.PersonFactWritebackService.__new__(memory_flow_module.PersonFactWritebackService)
+    service._resolve_target_person = lambda message: FakePerson()
+
+    async def fake_extract_facts(person, reply_text, user_evidence_text):
+        del person, reply_text, user_evidence_text
+        return [
+            {
+                "fact": "测试用户在上海担任后端工程师。",
+                "profile_section": "identity_settings",
+                "stability": "stable",
+            },
+            {
+                "fact": "测试用户近期可能经常熬夜。",
+                "profile_section": "stable_facts",
+                "stability": "uncertain",
+            },
+            {
+                "fact": "测试用户认为上下文中正在讨论的那部影片很好看。",
+                "profile_section": "stable_facts",
+                "stability": "stable",
+            },
+        ]
+
+    async def fake_store(person_name, memory_content, chat_id, **kwargs):
+        del person_name, chat_id
+        stored_payloads.append({"memory_content": memory_content, **kwargs})
+
+    service._extract_facts = fake_extract_facts
+    monkeypatch.setattr(memory_flow_module, "store_person_memory_from_answer", fake_store)
+    monkeypatch.setattr(memory_flow_module, "find_messages", lambda **kwargs: [user_message])
+    monkeypatch.setattr(memory_flow_module, "is_bot_self", lambda platform, user_id: False)
+    monkeypatch.setattr(memory_flow_module, "get_person_id", lambda platform, user_id: "person-target")
+
+    message = SimpleNamespace(
+        processed_plain_text="我记住了。",
+        session_id="session-1",
+        reply_to="",
+        timestamp=20.0,
+        session=SimpleNamespace(platform="qq", user_id="bot-1", group_id="", session_id="session-1"),
+    )
+    await service._handle_message(message)
+
+    assert len(stored_payloads) == 2
+    assert stored_payloads[0]["memory_content"] == "测试用户在上海担任后端工程师。"
+    assert stored_payloads[0]["fact_claim"] == {
+        "authority": "direct_user",
+        "stability": "stable",
+        "profile_section": "identity_settings",
+    }
+    assert stored_payloads[1]["fact_claim"] == {
+        "authority": "direct_user",
+        "stability": "uncertain",
+        "profile_section": "uncertain_notes",
+    }
+
+
+@pytest.mark.asyncio
+async def test_observe_sender_identity_skips_bot_self(monkeypatch):
+    called = False
+
+    async def fake_profile_admin(**kwargs):
+        nonlocal called
+        called = True
+        return {"success": True}
+
+    monkeypatch.setattr(
+        memory_flow_module,
+        "global_config",
+        SimpleNamespace(a_memorix=SimpleNamespace(plugin=SimpleNamespace(enabled=True))),
+    )
+    monkeypatch.setattr(memory_flow_module, "is_bot_self", lambda platform, user_id: user_id == "bot-1")
+    monkeypatch.setattr(memory_flow_module.memory_service, "profile_admin", fake_profile_admin)
+
+    bot_message = SimpleNamespace(
+        platform="qq",
+        message_info=SimpleNamespace(
+            user_info=SimpleNamespace(user_id="bot-1", user_nickname="麦麦", user_cardname=""),
+            group_info=None,
+        ),
+    )
+    await memory_flow_module.MemoryAutomationService._observe_sender_identity(bot_message)
+
+    assert called is False
+

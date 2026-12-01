@@ -94,3 +94,34 @@ def test_planner_personality_precedes_behavior_style(
         prompt = service._build_chat_system_prompt()
 
     assert prompt.index("核心人格测试标记") < prompt.index("行为风格测试标记")
+
+
+def test_detect_leaked_thought_reason_flags_raw_thought_prefix_and_draft() -> None:
+    assert BaseMaisakaReplyGenerator._detect_leaked_thought_reason("我的世界不改成鄙人的世界吗") == ""
+    assert BaseMaisakaReplyGenerator._detect_leaked_thought_reason("hthought\n看看当前群聊内容：") != ""
+    assert BaseMaisakaReplyGenerator._detect_leaked_thought_reason("<thought>分析一下</thought>回一句") != ""
+    assert (
+        BaseMaisakaReplyGenerator._detect_leaked_thought_reason(
+            "对比一下这个角度很清奇" + "A" * 80 + "\n检查字数和要求：\n就发这个！哈哈"
+        )
+        != ""
+    )
+
+
+def test_gemini_client_normalizes_custom_thinking_config_with_include_thoughts() -> None:
+    from src.llm_models.model_client.gemini_client import GeminiClient
+
+    client = object.__new__(GeminiClient)
+    config = client._build_generation_config(
+        model_identifier="gemini-4-argon",
+        system_instruction="sys",
+        tool_options=None,
+        response_format=None,
+        max_tokens=1024,
+        temperature=1.0,
+        extra_params={"thinking_config": {"thinking_level": "high"}},
+        enable_google_search=False,
+    )
+    assert config.thinking_config is not None
+    assert config.thinking_config.include_thoughts is True
+    assert str(config.thinking_config.thinking_level).endswith("HIGH")

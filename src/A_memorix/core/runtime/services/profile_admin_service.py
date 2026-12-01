@@ -49,14 +49,34 @@ class MemoryProfileAdminService(KernelServiceBase):
             ],
         }
 
+    def _is_bot_person_id(self, person_id: str) -> bool:
+        token = str(person_id or "").strip()
+        if not token or self.metadata_store is None:
+            return False
+        identity = self.metadata_store.get_person_identity(token)
+        if not identity:
+            return False
+        platform = str(identity.get("platform", "") or "").strip()
+        user_id = str(identity.get("user_id", "") or "").strip()
+        if not (platform and user_id):
+            return False
+        try:
+            from src.services.bot_account_service import is_bot_self
+
+            return bool(is_bot_self(platform, user_id))
+        except Exception:
+            return False
+
     def _mark_person_active(self, person_id: str) -> None:
         token = str(person_id or "").strip()
-        if not token:
+        if not token or self._is_bot_person_id(token):
             return
         self._active_person_timestamps[token] = time.time()
 
     def _enqueue_person_profile_refresh(self, person_id: str, *, reason: str = "") -> bool:
         if self.metadata_store is None or not bool(self._cfg("person_profile.enabled", True)):
+            return False
+        if self._is_bot_person_id(person_id):
             return False
         payload = self.metadata_store.enqueue_person_profile_refresh(
             person_id=person_id,

@@ -361,6 +361,10 @@ class MemoryBackgroundTaskService(KernelServiceBase):
                         0.0,
                         float(self._cfg("episode.source_max_wait_seconds", 60.0) or 0.0),
                     ),
+                    min_debounce_seconds=max(
+                        0.0,
+                        float(self._cfg("episode.source_debounce_seconds", 300.0) or 0.0),
+                    ),
                 )
             except asyncio.CancelledError:
                 raise

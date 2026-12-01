@@ -24,6 +24,7 @@ from src.common.data_models.message_component_data_model import (
 from src.common.logger import get_logger
 from src.config.config import global_config
 from src.maisaka.context.history import build_session_message_visible_text
+from src.maisaka.context.message_id_alias import to_display_message_id
 from src.maisaka.context.messages import SessionBackedMessage
 from src.maisaka.monitor.events import emit_turn_decision
 from src.maisaka.visual.chat_history_refresher import (
@@ -87,6 +88,7 @@ class TurnDecision(BaseModel):
     message_id: str = ""
     reply_reference: str = ""
     context_message_ids: list[str] = Field(default_factory=list)
+    recheck_after_seconds: float | None = Field(default=None, ge=1.0, le=3600.0)
     detail: str = ""
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
@@ -115,7 +117,7 @@ def build_turn_decision_hook_specs() -> list[HookSpec]:
             name=HOOK_NAME,
             description="消息防抖后决定回复、等待、静默已读或进入 Planner；由核心串行执行。",
             parameters_schema=TurnDecisionArguments.model_json_schema(),
-            default_timeout_ms=12000,
+            default_timeout_ms=25000,
             allow_observe=False,
         ),
         HookSpec(
@@ -364,7 +366,12 @@ def _collect_jev_image_assets(
     return assets, msg_images, msg_comp_to_asset
 
 
-def build_turn_request(runtime: MaisakaHeartFlowChatting, messages: list[SessionMessage]) -> dict[str, object]:
+def build_turn_request(
+    runtime: MaisakaHeartFlowChatting,
+    messages: list[SessionMessage],
+    *,
+    curator_recheck: bool = False,
+) -> dict[str, object]:
     stream = runtime.chat_stream
     now_ts = time.time()
     recent_items = [
@@ -403,8 +410,10 @@ def build_turn_request(runtime: MaisakaHeartFlowChatting, messages: list[Session
         "group_id": stream.group_id or "",
         "is_group_session": stream.is_group_session,
         "bot_name": global_config.bot.nickname,
+        "bot_aliases": [name.strip() for name in global_config.bot.alias_names if name and name.strip()],
         "personality": global_config.personality.personality,
-        "forced": runtime._has_forced_turn_trigger(),
+        "forced": runtime._has_forced_turn_trigger() if messages else False,
+        "curator_recheck": curator_recheck,
         "timestamp": now_ts,
         "last_reply_at": next((item.timestamp.timestamp() for item in reversed(runtime._chat_history)
                                if item.source == "guided_reply"), 0.0),
@@ -434,9 +443,30 @@ class PluginTurnDecision:
         self._scheduler = scheduler
         self._runtime = scheduler._runtime
         self._waiting_message: SessionMessage | None = None
+        self._recheck_due_at: float | None = None
+        self._recheck_ready: bool = False
 
     def is_waiting_for_new_message(self) -> bool:
         return self._waiting_message is self._runtime.message_cache[-1]
+
+    def arm_recheck(self, delay_seconds: float) -> None:
+        delay = max(1.0, float(delay_seconds))
+        self._recheck_due_at = time.monotonic() + delay
+        self._recheck_ready = False
+        self._scheduler._defer_plugin_recheck(delay)
+
+    def clear_recheck(self) -> None:
+        self._recheck_due_at = None
+        self._recheck_ready = False
+
+    def is_recheck_ready(self) -> bool:
+        if self._recheck_ready:
+            return True
+        if self._recheck_due_at is not None and time.monotonic() >= self._recheck_due_at:
+            self._recheck_ready = True
+            self._recheck_due_at = None
+            return True
+        return False
 
     async def run(self) -> bool:
         """Return false only when the existing Planner turn should continue."""
@@ -444,11 +474,18 @@ class PluginTurnDecision:
         if not has_turn_decision_owner(runtime):
             return False
         messages = list(runtime.message_cache[runtime._last_processed_index:])
+        is_recheck = False
         if not messages:
-            runtime._mark_message_turn_unscheduled()
-            return True
+            if not self.is_recheck_ready():
+                runtime._mark_message_turn_unscheduled()
+                return True
+            is_recheck = True
+        self.clear_recheck()
         stream = getattr(runtime, "chat_stream", None)
         if stream is not None and not stream.is_group_session:
+            if not messages:
+                runtime._mark_message_turn_unscheduled()
+                return True
             decision = TurnDecision(
                 action="reply",
                 message_id=messages[-1].message_id,
@@ -463,11 +500,15 @@ class PluginTurnDecision:
             return True
         index = runtime._last_processed_index
         started_at = time.perf_counter()
-        runtime._update_stage_status("回复判定", f"正在评估 {len(messages)} 条消息")
+        stage_label = "正在巡检近期对话" if is_recheck else f"正在评估 {len(messages)} 条消息"
+        runtime._update_stage_status("回复判定", stage_label)
         try:
-            await _wait_for_pending_visual_components(messages)
+            if messages:
+                await _wait_for_pending_visual_components(messages)
             result = await get_plugin_runtime_manager().invoke_hook(
-                HOOK_NAME, request=build_turn_request(runtime, messages), result=TurnDecision().model_dump()
+                HOOK_NAME,
+                request=build_turn_request(runtime, messages, curator_recheck=is_recheck),
+                result=TurnDecision().model_dump(),
             )
             if result.errors or result.aborted:
                 raise RuntimeError(f"Turn decision failed: {result.errors}")
@@ -477,28 +518,50 @@ class PluginTurnDecision:
             raise
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         # New arrivals invalidate the whole batch, including uncommitted plugin state.
-        if index != runtime._last_processed_index or runtime.message_cache[-1] is not messages[-1]:
+        if is_recheck:
+            if index != runtime._last_processed_index or runtime._has_pending_messages():
+                runtime._mark_message_turn_unscheduled()
+                runtime._schedule_message_turn()
+                return True
+        elif index != runtime._last_processed_index or runtime.message_cache[-1] is not messages[-1]:
             runtime._mark_message_turn_unscheduled()
             runtime._schedule_message_turn()
             return True
         logger.info(f"{runtime.log_prefix} 插件判定={decision.action} 待处理={len(messages)} {decision.detail}")
         if decision.action == "pass":
+            if not messages:
+                runtime._mark_message_turn_unscheduled()
+                runtime._update_stage_status("空闲", "巡检判定：保持沉默")
+                return True
             should_stop = self._run_native_gate(len(messages))
             if should_stop:
                 runtime._update_stage_status("空闲", "等待后续消息")
             return should_stop
         await _record_turn_decision_event(runtime, decision, len(messages), elapsed_ms)
         if decision.action == "planner":
+            set_hint = getattr(runtime, "_set_pending_planner_decision_hint", None)
+            if callable(set_hint):
+                set_hint(_build_planner_decision_hint(decision))
+            set_reply_ref = getattr(runtime, "_set_pending_planner_reply_reference", None)
+            if callable(set_reply_ref):
+                set_reply_ref(decision.reply_reference)
             await complete_decision(runtime, decision, sent=False)
             return False
         if decision.action == "wait":
-            self._waiting_message = messages[-1]
+            if messages:
+                self._waiting_message = messages[-1]
             runtime._mark_message_turn_unscheduled()
             runtime._update_stage_status("空闲", "回复判定：等待后续消息")
             await complete_decision(runtime, decision, sent=False)
             return True
         self._waiting_message = None
         await apply_decision(runtime, decision, messages)
+        if (
+            decision.action == "consume"
+            and decision.recheck_after_seconds is not None
+            and not runtime._has_pending_messages()
+        ):
+            self.arm_recheck(decision.recheck_after_seconds)
         return True
 
     def _run_native_gate(self, pending_count: int) -> bool:
@@ -525,27 +588,33 @@ async def apply_decision(
     if decision.action == "reply":
         target = next((message for message in messages if message.message_id == decision.message_id), None)
         if target is None:
+            find_source = getattr(runtime, "find_source_message_by_id", None)
+            if callable(find_source):
+                target = find_source(decision.message_id)
+        if target is None:
             raise ValueError("Turn decision reply target is outside the evaluated message batch")
-    collected = runtime._collect_pending_messages()
+    collected = runtime._collect_pending_messages() if messages else []
     runtime._consume_forced_turn_reason()
     try:
-        await runtime._reasoning_engine._ingest_messages(collected)
-        await runtime._reasoning_engine._emit_flow_step(
-            "messages.merged", "接入新消息", f"插件判定接入 {len(messages)} 条消息。",
-            cycle_id=runtime._cycle_counter,
-        )
+        if collected:
+            await runtime._reasoning_engine._ingest_messages(collected)
+            await runtime._reasoning_engine._emit_flow_step(
+                "messages.merged", "接入新消息", f"插件判定接入 {len(messages)} 条消息。",
+                cycle_id=runtime._cycle_counter,
+            )
         sent = await reply_from_decision(runtime, decision, messages, target) if target is not None else False
         if target is None:
-            from src.chat.heart_flow.heartFC_utils import CycleDetail
+            if collected:
+                from src.chat.heart_flow.heartFC_utils import CycleDetail
 
-            await runtime._reasoning_engine._post_process_chat_history_after_cycle(
-                CycleDetail(cycle_id=runtime._cycle_counter), enable_compaction=False,
-            )
-            runtime._update_stage_status("空闲", "回复判定：静默已读")
-        if not sent and messages:
+                await runtime._reasoning_engine._post_process_chat_history_after_cycle(
+                    CycleDetail(cycle_id=runtime._cycle_counter), enable_compaction=False,
+                )
+            runtime._update_stage_status("空闲", "回复判定：静默已读" if collected else "巡检判定：保持沉默")
+        if not sent and collected:
             from src.services.memory_flow_service import memory_automation_service
 
-            await memory_automation_service.chat_summary_writeback.enqueue(messages[-1])
+            await memory_automation_service.chat_summary_writeback.enqueue(collected[-1])
         if notify_plugin:
             await complete_decision(runtime, decision, sent=sent)
     finally:
@@ -567,7 +636,7 @@ async def reply_from_decision(
         await engine._refresh_visual_placeholders_for_cycle(cycle)
         await engine._post_process_chat_history_after_cycle(cycle, enable_compaction=False, consume_references=False)
         allowed_ids = set(decision.context_message_ids)
-        memory_sources = [m for m in messages if m.message_id in allowed_ids] if allowed_ids else messages
+        memory_sources = [m for m in messages if m.message_id in allowed_ids] if allowed_ids else (messages or [target])
         memory = await engine._build_planner_injected_user_messages(
             profile_message=target,
             source_messages=memory_sources or [target],
@@ -607,6 +676,31 @@ async def reply_from_decision(
         finally:
             runtime._enter_stop_state()
             runtime._update_stage_status("空闲", state.cycle_end.detail)
+
+
+def _build_planner_decision_hint(decision: TurnDecision) -> str:
+    """将插件转交 Planner 时的判定上下文整理为一次性提示。"""
+
+    meta = decision.metadata if isinstance(decision.metadata, dict) else {}
+    provider = str(meta.get("provider") or "plugin").strip()
+    tone = str(meta.get("tone") or "normal").strip()
+    emoji = str(meta.get("emoji") or "none").strip()
+    lines = [
+        f"【前置回复判定转交 Planner（来源={provider}）】",
+        f"- 判定摘要: {decision.detail or '需要工具、联网核查或更长上下文辅助'}",
+    ]
+    if decision.message_id:
+        lines.append(f"- 建议优先回应消息 msg_id: {to_display_message_id(decision.message_id)}")
+    lines.append(f"- 推荐语气与表情策略: tone={tone}, emoji={emoji}")
+    if reference := decision.reply_reference.strip():
+        lines.append(f"- 回复方向与网感参考: {reference}")
+    lines.append(
+        "- 执行要求: 请按需调用工具（如 web_search、web_fetch、query_chat_history、query_memory、"
+        "query_person_profile 或可用 MCP 工具）补齐事实与前因后果。若核查后判断不适合发言可直接调用 stop()；"
+        "若决定发言，调用 reply() 时系统会自动保留上述前置语气方向并将你查到的工具结果转交回复器，"
+        "reply_reference 仅可补充简短客观事实或留空，禁止代写回复话术或内容指导。"
+    )
+    return "\n".join(lines)
 
 
 async def _record_turn_decision_event(

@@ -1049,6 +1049,23 @@
           "max": 100000,
           "step": 1,
           "choices": null
+        },
+        "temporal_chat_fact_ttl_hours": {
+          "name": "temporal_chat_fact_ttl_hours",
+          "type": "number",
+          "default": 168,
+          "description": "聊天摘要中普通日常事实的保留小时数（到期自动失效并归档）",
+          "label": "短效聊天事实保留时长",
+          "ui_type": "number",
+          "required": false,
+          "hidden": false,
+          "disabled": false,
+          "order": 11,
+          "hint": "默认168小时（7天），设为0表示不过期。",
+          "min": 0,
+          "max": 87600,
+          "step": 1,
+          "choices": null
         }
       }
     },

@@ -201,6 +201,45 @@ class MetadataCleanupMixin:
         ).fetchall()
         return [str(row["hash"]) for row in rows]
 
+    def get_expired_temporal_chat_paragraph_hashes(
+        self,
+        *,
+        now: Optional[float] = None,
+        limit: int = 1000,
+    ) -> List[str]:
+        """返回由事实账本管理且所有绑定事实均已失效的短效聊天摘要段落。"""
+        current = float(datetime.now().timestamp() if now is None else now)
+        rows = self._conn.execute(
+            """
+            SELECT p.hash
+            FROM paragraphs p
+            WHERE p.source LIKE 'chat_summary:%'
+              AND (p.is_deleted IS NULL OR p.is_deleted = 0)
+              AND COALESCE(p.is_permanent, 0) = 0
+              AND json_valid(p.metadata)
+              AND json_extract(p.metadata, '$.dedup_managed') = 1
+              AND EXISTS (
+                  SELECT 1
+                  FROM fact_evidence fe
+                  WHERE fe.evidence_type = 'paragraph'
+                    AND fe.evidence_id = p.hash
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM fact_evidence fe
+                  JOIN fact_claims fc ON fc.claim_id = fe.claim_id
+                  WHERE fe.evidence_type = 'paragraph'
+                    AND fe.evidence_id = p.hash
+                    AND fc.status = 'active'
+                    AND (fc.valid_to IS NULL OR fc.valid_to > ?)
+              )
+            ORDER BY p.updated_at ASC, p.hash ASC
+            LIMIT ?
+            """,
+            (current, max(1, int(limit))),
+        ).fetchall()
+        return [str(row["hash"]) for row in rows]
+
     def enqueue_storage_cleanup_jobs(
         self,
         *,

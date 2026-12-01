@@ -203,6 +203,8 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._forced_turn_message_id = ""
         self._forced_turn_reason = ""
         self._planner_continuation_active = False
+        self._pending_planner_decision_hint = ""
+        self._pending_planner_reply_reference = ""
         self._planner_interrupt = PlannerInterruptController()
         self._monitor_session_start_task: Optional[asyncio.Task[None]] = None
         self._monitor_visual_refresh_keys: set[tuple[str, str]] = set()
@@ -1312,11 +1314,37 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         """结束连续 Planner 状态。"""
 
         self._planner_continuation_active = False
+        self._pending_planner_decision_hint = ""
+        self._pending_planner_reply_reference = ""
 
     def _is_planner_continuation_active(self) -> bool:
         """判断当前是否保持连续 Planner 状态。"""
 
         return self._planner_continuation_active
+
+    def _set_pending_planner_decision_hint(self, hint: str) -> None:
+        """暂存插件路由至 Planner 的上下文提示。"""
+
+        self._pending_planner_decision_hint = str(hint or "").strip()
+
+    def _consume_pending_planner_decision_hint(self) -> str:
+        """读取并清空一次性的插件转交 Planner 提示。"""
+
+        hint = self._pending_planner_decision_hint
+        self._pending_planner_decision_hint = ""
+        return hint
+
+    def _set_pending_planner_reply_reference(self, reply_reference: str) -> None:
+        """暂存插件路由至 Planner 时的原始方向参考，供 reply() 保真透传。"""
+
+        self._pending_planner_reply_reference = str(reply_reference or "").strip()
+
+    def _consume_pending_planner_reply_reference(self) -> str:
+        """读取并清空一次性的插件原始回复方向。"""
+
+        ref = self._pending_planner_reply_reference
+        self._pending_planner_reply_reference = ""
+        return ref
 
     def _ensure_background_tasks_running(self) -> None:
         """确保后台任务仍在运行，若崩溃则自动拉起。"""

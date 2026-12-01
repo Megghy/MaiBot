@@ -26,6 +26,9 @@ class MessageTurnScheduler:
         self._dynamic_reply_gate = DynamicReplyTurnGate(runtime)
         self._plugin_decision = PluginTurnDecision(self)
 
+    def _defer_plugin_recheck(self, delay_seconds: float) -> None:
+        self._runtime._defer_message_turn_check(delay_seconds)
+
     def record_reply(self) -> None:
         """记录 Planner 实际调用了一次 reply，供动态门控统计回复次数。"""
 
@@ -47,6 +50,8 @@ class MessageTurnScheduler:
 
         pending_count = runtime._get_pending_message_count()
         if pending_count <= 0:
+            if has_turn_decision_owner(runtime) and self._plugin_decision.is_recheck_ready():
+                runtime._enqueue_message_turn("decision")
             return
 
         if has_turn_decision_owner(runtime) and runtime._get_message_quiet_period_remaining_seconds() <= 0:

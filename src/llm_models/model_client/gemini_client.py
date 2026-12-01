@@ -937,7 +937,15 @@ class GeminiClient(AdapterClient[AsyncIterator[GenerateContentResponse], Generat
             config_payload["response_modalities"] = ["TEXT"]
         if "safety_settings" not in config_payload:
             config_payload["safety_settings"] = GEMINI_SAFE_SETTINGS
-        if "thinking_config" not in config_payload:
+        if "thinking_config" in config_payload:
+            existing_tc = config_payload["thinking_config"]
+            if isinstance(existing_tc, dict):
+                tc_payload = dict(existing_tc)
+                if isinstance(tc_payload.get("thinking_level"), str):
+                    tc_payload["thinking_level"] = tc_payload["thinking_level"].strip().upper()
+                tc_payload.setdefault("include_thoughts", bool(extra_params.get("include_thoughts", True)))
+                config_payload["thinking_config"] = ThinkingConfig(**tc_payload)
+        else:
             raw_thinking_level = extra_params.get("thinking_level") or extra_params.get("reasoning_effort")
             thinking_level = str(raw_thinking_level).strip().upper() if raw_thinking_level else None
             if thinking_level:

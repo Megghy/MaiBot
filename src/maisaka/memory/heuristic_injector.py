@@ -39,7 +39,7 @@ _BRACKET_MEDIA_RE = re.compile(r"\[(?:图片|表情包?|动画表情|回复了|�
 _SIMPLE_BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
 _MENTION_RE = re.compile(r"@\S+")
 _HISTORICAL_NOISE_RE = re.compile(
-    r"不对[，,]直接说|属于是|了这是|真是.{1,8}了$|罢了$|[A-Za-z]{4,}\s+[A-Za-z]{4,}"
+    r"不对[，,]直接说|属于是|了这是|是吧[？?]?$|了吧[？?]?$|是不是直接|这是直接.{1,12}了$|真是.{1,8}了$|罢了$|[A-Za-z]{4,}\s+[A-Za-z]{4,}"
 )
 _NON_WORD_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
 _ASCII_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
@@ -704,7 +704,7 @@ class HeuristicMemoryInjector:
         lines = [_format_exchange_line(idx, item) for idx, item in enumerate(selected, start=1)]
         return (
             "【你近期在本群的历史发言回顾-内部参考（跨天/前序窗口已说过的话，"
-            "遇到同类提问、推荐或接梗时必须换新内容，严禁重复报同样的菜名、推荐项或车轱辘话）】\n"
+            "仅用于避免重复推荐和车轱辘话：遇到同类提问或接梗时必须换新内容与新句式，切勿模仿历史发言的句尾口癖）】\n"
             + "\n".join(lines)
         )
 

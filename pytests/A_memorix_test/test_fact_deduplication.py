@@ -549,3 +549,164 @@ def test_profile_projection_preserves_budget_after_removing_retracted_facts(stor
     )
     texts = [text for values in buckets.values() for text in values]
     assert texts == [current[:budget]]
+
+
+@pytest.mark.asyncio
+async def test_temporal_chat_fact_sets_ttl_extends_on_reuse_and_retires_after_expiry(
+    store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from src.A_memorix.core.runtime.sdk_memory_kernel import SDKMemoryKernel
+
+    async def fake_dedup_llm(*args, **kwargs):
+        del args, kwargs
+        return SimpleNamespace(
+            success=True,
+            completion=SimpleNamespace(
+                response=json.dumps(
+                    {
+                        "decisions": [
+                            {"fact_id": "f1", "action": "keep", "candidate_ids": []},
+                            {"fact_id": "f2", "action": "keep", "candidate_ids": []},
+                        ],
+                        "relation_support": {},
+                    }
+                )
+            ),
+        )
+
+    monkeypatch.setattr(llm_service, "generate", fake_dedup_llm)
+    dedup = FactDeduplicator(store)
+    ttl_seconds = 7 * 24 * 3600.0
+    t0 = time.time()
+    t_reobserved = t0 + 3 * 24 * 3600.0
+
+    # 1. 同一段摘要里混有普通短效事件（temporal）与高价值长期事实（durable）
+    src1 = {**source(10, chat_id="chat-ttl"), "observed_at": t0}
+    plan = await dedup.plan(
+        scope_type="chat",
+        scope_id="chat-ttl",
+        facts=[
+            {"fact_id": "f1", "text": "某群友今天买了油纸碗并吐槽汉堡王鸡条。", "retention": "temporal"},
+            {"fact_id": "f2", "text": "群主正式从旧公司离职并创办了新工作室。", "retention": "durable"},
+        ],
+        source=src1,
+    )
+    mixed_hash = store.add_paragraph(
+        content="某群友今天买了油纸碗并吐槽汉堡王鸡条。\n群主正式从旧公司离职并创办了新工作室。",
+        source="chat_summary:chat-ttl",
+        metadata={
+            "dedup_managed": True,
+            "dedup_phase": "complete",
+            "dedup_fact_texts": [
+                "某群友今天买了油纸碗并吐槽汉堡王鸡条。",
+                "群主正式从旧公司离职并创办了新工作室。",
+            ],
+        },
+    )
+    claim_ids = dedup.commit(plan, mixed_hash, temporal_ttl_seconds=ttl_seconds)
+
+    temporal_claim = store.get_fact_claim(claim_ids[0])
+    durable_claim = store.get_fact_claim(claim_ids[1])
+    assert temporal_claim["stability"] == "temporal"
+    assert temporal_claim["profile_section"] == "recent_interactions"
+    assert temporal_claim["valid_to"] == pytest.approx(t0 + ttl_seconds)
+    assert durable_claim["stability"] == "stable"
+    assert durable_claim["profile_section"] == "stable_facts"
+    assert durable_claim["valid_to"] is None
+
+    # 2. 再次聊起同一短效事件时，valid_to 自动往后续期
+    src2 = {**source(11, chat_id="chat-ttl"), "observed_at": t_reobserved}
+    reuse_plan = {
+        "scope_type": "chat",
+        "scope_id": "chat-ttl",
+        "facts": [{"fact_id": "f1", "text": "某群友今天买了油纸碗并吐槽汉堡王鸡条。", "retention": "temporal"}],
+        "source": src2,
+        "decisions": [
+            {
+                "fact_id": "f1",
+                "action": "reuse",
+                "target": {"claim_id": claim_ids[0], "paragraph_hash": mixed_hash},
+            }
+        ],
+    }
+    dedup.commit(reuse_plan, temporal_ttl_seconds=ttl_seconds)
+    extended_claim = store.get_fact_claim(claim_ids[0])
+    assert extended_claim["valid_to"] == pytest.approx(t_reobserved + ttl_seconds)
+
+    # 3. 单独的纯短效摘要段落在 TTL 到期前可检索，到期后被立即隐藏并由后台退休回收
+    src3 = {**source(12, chat_id="chat-ttl"), "observed_at": t0}
+    ephemeral_plan = await dedup.plan(
+        scope_type="chat",
+        scope_id="chat-ttl",
+        facts=[{"fact_id": "f3", "text": "昨晚大家聊到西安降温到了三度。", "retention": "temporal"}],
+        source=src3,
+    )
+    ephemeral_hash = store.add_paragraph(
+        content="昨晚大家聊到西安降温到了三度。",
+        source="chat_summary:chat-ttl",
+        metadata={
+            "dedup_managed": True,
+            "dedup_phase": "complete",
+            "dedup_fact_texts": ["昨晚大家聊到西安降温到了三度。"],
+        },
+    )
+    ephemeral_claim_ids = dedup.commit(ephemeral_plan, ephemeral_hash, temporal_ttl_seconds=ttl_seconds)
+
+    before_expiry = t0 + 3600.0
+    assert store.get_expired_temporal_chat_paragraph_hashes(now=before_expiry) == []
+
+    after_expiry = t_reobserved + ttl_seconds + 10.0
+    expired_hashes = store.get_expired_temporal_chat_paragraph_hashes(now=after_expiry)
+    assert ephemeral_hash in expired_hashes
+    assert mixed_hash not in expired_hashes
+
+    retired = store.retire_expired_fact_claims(now=after_expiry)
+    assert ephemeral_claim_ids[0] in retired["claim_ids"]
+    assert claim_ids[0] in retired["claim_ids"]
+    assert claim_ids[1] not in retired["claim_ids"]
+    assert store.get_fact_claim(ephemeral_claim_ids[0])["status"] == "superseded"
+    assert store.get_fact_claim(claim_ids[1])["status"] == "active"
+
+    projected_mixed = store.project_fact_paragraph(store.get_paragraph(mixed_hash))
+    assert projected_mixed is not None
+    assert projected_mixed["content"] == "群主正式从旧公司离职并创办了新工作室。"
+
+    # 4. 真实调用 MemoryMaintenanceService._orphan_gc_phase 验证触发过期聊天段落删除流程
+    # 先写回一条已到期的短效事实，走后台维护相位
+    expired_now_claim = store.upsert_fact_claim(
+        scope_type="chat",
+        scope_id="chat-ttl",
+        fact_key="statement:expired-gc",
+        value_text="大家今天吐槽群里发了张搞笑图。",
+        stability="temporal",
+        profile_section="recent_interactions",
+        valid_to=time.time() - 60.0,
+        evidence_type="paragraph",
+        evidence_id=ephemeral_hash,
+    )
+    assert expired_now_claim["status"] == "active"
+
+    delete_calls: list[dict] = []
+    kernel = SDKMemoryKernel(plugin_root=store.data_dir, config={"memory": {"orphan": {"enable_soft_delete": True}}})
+    kernel.metadata_store = store
+    kernel.graph_store = SimpleNamespace(get_isolated_nodes=lambda **kwargs: [])
+
+    async def fake_execute_delete_action(**kwargs):
+        delete_calls.append(kwargs)
+        return {"success": True}
+
+    async def fake_purge_deleted_memory(**kwargs):
+        del kwargs
+        return {"success": True}
+
+    kernel._delete_admin_service = SimpleNamespace(
+        _execute_delete_action=fake_execute_delete_action,
+        _purge_deleted_memory=fake_purge_deleted_memory,
+    )
+    await kernel._orphan_gc_phase()
+
+    assert store.get_fact_claim(expired_now_claim["claim_id"])["status"] == "superseded"
+    assert any(call["mode"] == "paragraph" and ephemeral_hash in call["selector"]["hashes"] for call in delete_calls)
+

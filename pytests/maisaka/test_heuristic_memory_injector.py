@@ -85,6 +85,12 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
         _make_msg("h5", now - 64500.0, "u4", "蛋白", "[回复了🍗的消息: 吃点螺蛳粉或者黄焖鸡] 怎么老是这些"),
         _make_msg("h6", now - 64495.0, "u4", "蛋白", "来点不一样的"),
         _make_msg("h7", now - 64470.0, bot_uid, "麦麦", "隆江猪脚饭 沙县小吃 东北水饺 选一个吧", reply_to="h6"),
+        _make_msg("h8", now - 36000.0, "u2", "yhggeM", "晚上吃夜宵了"),
+        _make_msg("h9", now - 35990.0, bot_uid, "麦麦", "大晚上直接摆地摊吃猪脚饭是吧", reply_to="h8"),
+        _make_msg("h10", now - 18000.0, "u2", "yhggeM", "吃完就困了"),
+        _make_msg("h11", now - 17990.0, bot_uid, "麦麦", "吃完饭是直接断电了吧", reply_to="h10"),
+        _make_msg("h12", now - 9000.0, "u2", "yhggeM", "又饿了"),
+        _make_msg("h13", now - 8990.0, bot_uid, "麦麦", "再吃两顿是不是直接胖十斤了", reply_to="h12"),
     ]
 
     def fake_find_messages(**kwargs):
@@ -144,5 +150,8 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
     assert "怎么老是这些 / 来点不一样的" in result
     assert "隆江猪脚饭 沙县小吃 东北水饺 选一个吧" in result
     assert "来顿黄焖鸡米饭" in result
+    assert "大晚上直接摆地摊吃猪脚饭是吧" not in result
+    assert "吃完饭是直接断电了吧" not in result
+    assert "再吃两顿是不是直接胖十斤了" not in result
     assert "[11-10 周一 " in result
     assert "[11-11 周二 " in result

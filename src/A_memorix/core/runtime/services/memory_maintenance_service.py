@@ -387,7 +387,15 @@ class MemoryMaintenanceService(KernelServiceBase):
                 if not result.get("success", False):
                     raise RuntimeError(str(result.get("error", "实体回收失败") or "实体回收失败"))
 
-        paragraph_hashes = self.metadata_store.get_expired_paragraph_hashes(limit=1000)
+        retire_fn = getattr(self.metadata_store, "retire_expired_fact_claims", None)
+        if callable(retire_fn):
+            retire_fn(now=time.time(), limit=1000)
+
+        paragraph_hashes = list(self.metadata_store.get_expired_paragraph_hashes(limit=1000))
+        temporal_chat_fn = getattr(self.metadata_store, "get_expired_temporal_chat_paragraph_hashes", None)
+        if callable(temporal_chat_fn):
+            temporal_hashes = temporal_chat_fn(now=time.time(), limit=1000)
+            paragraph_hashes = list(dict.fromkeys([*paragraph_hashes, *temporal_hashes]))
         if paragraph_hashes:
             result = await self._delete_admin_service._execute_delete_action(
                 mode="paragraph",

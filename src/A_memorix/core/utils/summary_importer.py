@@ -109,7 +109,7 @@ def _normalize_relation_items(raw_relations: Any) -> List[Dict[str, str]]:
     return relations
 
 
-def _normalize_summary_facts(raw_facts: Any) -> List[Dict[str, Any]]:
+def _normalize_summary_facts(raw_facts: Any, *, default_retention: str = "") -> List[Dict[str, Any]]:
     if not isinstance(raw_facts, list):
         return []
     facts: List[Dict[str, Any]] = []
@@ -129,8 +129,18 @@ def _normalize_summary_facts(raw_facts: Any) -> List[Dict[str, Any]]:
             component_path = str(raw_evidence.get("component_path") or "").strip()
             if message_id and component_path:
                 evidence.append({"message_id": message_id, "component_path": component_path})
+        raw_retention = str(item.get("retention") or "").strip().casefold()
+        if raw_retention in {"durable", "stable", "permanent"}:
+            retention = "durable"
+        elif raw_retention in {"temporal", "ephemeral", "short", "transient"}:
+            retention = "temporal"
+        else:
+            retention = default_retention
         seen_ids.add(fact_id)
-        facts.append({"fact_id": fact_id, "text": text, "image_evidence": evidence})
+        entry: Dict[str, Any] = {"fact_id": fact_id, "text": text, "image_evidence": evidence}
+        if retention:
+            entry["retention"] = retention
+        facts.append(entry)
     return facts
 
 
@@ -670,6 +680,17 @@ class SummaryImporter:
         async with fact_scope_lock(self.metadata_store, "chat", stream_id):
             return await self._import_from_stream_scoped(stream_id, **kwargs)
 
+    def _temporal_chat_fact_ttl_seconds(self) -> Optional[float]:
+        memory_cfg = self.plugin_config.get("memory", {}) if isinstance(self.plugin_config, dict) else {}
+        raw_hours = memory_cfg.get("temporal_chat_fact_ttl_hours", 168.0) if isinstance(memory_cfg, dict) else 168.0
+        try:
+            hours = float(168.0 if raw_hours is None else raw_hours)
+        except (TypeError, ValueError):
+            hours = 168.0
+        if hours <= 0.0:
+            return None
+        return hours * 3600.0
+
     async def _finish_fact_summary(self, payload: Dict[str, Any]) -> SummaryImportResult:
         """从已持久化的决定继续写入；失败重试不重新总结、不重新判断重复。"""
         plan = payload["plan"]
@@ -700,7 +721,12 @@ class SummaryImporter:
                 facts=kept, allowed={tuple(value) for value in payload["allowed_images"]},
             )
         dedup = FactDeduplicator(self.metadata_store)
-        claim_ids = await asyncio.to_thread(dedup.commit, plan, paragraph_hash)
+        claim_ids = await asyncio.to_thread(
+            dedup.commit,
+            plan,
+            paragraph_hash,
+            temporal_ttl_seconds=self._temporal_chat_fact_ttl_seconds(),
+        )
         # 被复用的事实也保留本窗口图片证据，但不能把图片挂到无关的新摘要上。
         for decision, claim_id in zip(plan["decisions"], claim_ids, strict=True):
             if decision["action"] == "reuse":
@@ -872,7 +898,7 @@ class SummaryImporter:
             summary_text = raw_summary.strip()
             entities = _normalize_entity_items(data.get("entities"))
             relations = _normalize_relation_items(data.get("relations"))
-            facts = _normalize_summary_facts(data.get("facts"))
+            facts = _normalize_summary_facts(data.get("facts"), default_retention="temporal")
             if not summary_text:
                 if data.get("entities") != [] or data.get("relations") != [] or facts:
                     return SummaryImportResult(False, "空增量必须同时返回空实体、空关系和空事实数组")

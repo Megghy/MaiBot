@@ -238,3 +238,72 @@ def test_source_rebuild_does_not_cache_fallback_segmentation() -> None:
     }
 
     assert EpisodeService._reusable_group_payloads(group, "fingerprint-1", cached) == []
+
+
+@pytest.mark.asyncio
+async def test_source_rebuild_head_deletion_does_not_shift_untouched_later_batches(tmp_path) -> None:
+    metadata_store = MetadataStore(data_dir=tmp_path)
+    metadata_store.connect()
+    segmentation_service = _FakeSegmentationService()
+    episode_service = EpisodeService(
+        metadata_store=metadata_store,
+        plugin_config={
+            "episode": {
+                "max_paragraphs_per_call": 2,
+                "max_chars_per_call": 6000,
+                "source_time_window_hours": 24,
+            }
+        },
+        segmentation_service=segmentation_service,
+    )
+    source = "chat_summary:head-expire-test"
+    try:
+        hashes: List[str] = []
+        for index in range(6):
+            p_hash = metadata_store.add_paragraph(
+                f"连续对话段落 {index}",
+                source=source,
+                time_meta={"event_time": float(index)},
+            )
+            hashes.append(p_hash)
+
+        initial = await episode_service.rebuild_source(source)
+        assert initial["recomputed_group_count"] == 3
+        assert len(segmentation_service.calls) == 3
+
+        # 模拟最早期第 0 条段落显式过期删除，且实体关联变更（新增孤立实体）不应使未改组失效
+        metadata_store.mark_as_deleted([hashes[0]], "paragraph", reason="paragraph_explicit_expiration")
+        entity_hash = metadata_store.add_entity("新实体")
+        metadata_store.add_relation(entity_hash, "相关", "对象", source_paragraph=hashes[2])
+
+        after_expire = await episode_service.rebuild_source(source)
+
+        assert after_expire["group_count"] == 3
+        assert after_expire["recomputed_group_count"] == 1
+        assert after_expire["reused_group_count"] == 2
+        assert len(segmentation_service.calls) == 4
+        assert [p["hash"] for p in segmentation_service.calls[-1]] == [hashes[1]]
+
+        # 尾部新增 1 条时，已满批保持锁定，仅在尾批处理新增
+        metadata_store.add_paragraph(
+            "尾部新增段落",
+            source=source,
+            time_meta={"event_time": 6.0},
+        )
+        after_append = await episode_service.rebuild_source(source)
+        assert after_append["recomputed_group_count"] == 1
+        assert after_append["reused_group_count"] == 3
+
+        # 未填满的尾批（当前为 1 条 < max_paragraphs=2）再新增 1 条时，合并到当前尾批而不碎片化
+        metadata_store.add_paragraph(
+            "尾部第二条合并段落",
+            source=source,
+            time_meta={"event_time": 7.0},
+        )
+        after_tail_merge = await episode_service.rebuild_source(source)
+        assert after_tail_merge["group_count"] == 4
+        assert after_tail_merge["recomputed_group_count"] == 1
+        assert after_tail_merge["reused_group_count"] == 3
+        assert len(segmentation_service.calls[-1]) == 2
+    finally:
+        metadata_store.close()

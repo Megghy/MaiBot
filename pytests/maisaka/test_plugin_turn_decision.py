@@ -103,10 +103,22 @@ async def test_wait_retains_input_until_a_new_message(turn):
 @pytest.mark.asyncio
 async def test_planner_handoff_preserves_pending_messages(turn):
     runtime, manager, policy, _ = turn
-    manager.invoke_hook.return_value.kwargs["result"] = {"action": "planner"}
+    hints: list[str] = []
+    runtime._set_pending_planner_decision_hint = hints.append
+    manager.invoke_hook.return_value.kwargs["result"] = {
+        "action": "planner",
+        "message_id": "one",
+        "reply_reference": "顺着玩梗风格反讽回应，若信息不足先联网核查。",
+        "detail": "Jev planner p=0.920",
+        "metadata": {"provider": "jev", "tone": "sarcastic", "emoji": "none", "conversation": "active"},
+    }
     assert not await policy.run()
     runtime._collect_pending_messages.assert_not_called()
     assert manager.invoke_hook.await_count == 2
+    assert len(hints) == 1
+    assert "顺着玩梗风格反讽回应" in hints[0]
+    assert "tone=sarcastic" in hints[0]
+    assert "one" in hints[0]
 
 
 @pytest.mark.asyncio
@@ -322,3 +334,67 @@ async def test_reply_from_decision_dispatches_emoji_only_and_with_text():
     engine._reply_without_tool_call.assert_awaited_once()
     engine._send_emoji_without_tool_call.assert_awaited_once()
     assert engine._send_emoji_without_tool_call.await_args.kwargs["append"] is True
+
+
+def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypatch):
+    from src.chat.replyer.maisaka_generator_base import BaseMaisakaReplyGenerator
+    from src.maisaka.builtin_tool import reply as reply_tool
+    from src.maisaka.reasoning_engine import MaisakaReasoningEngine
+
+    spec = reply_tool.get_tool_spec()
+    assert spec.parameters_schema["required"] == ["msg_id"]
+    assert "minLength" not in spec.parameters_schema["properties"]["reply_reference"]
+
+    engine = MaisakaReasoningEngine.__new__(MaisakaReasoningEngine)
+    engine._turn_plugin_reply_reference = "群友在吹显卡行情，按sarcastic轻吐槽风格接话"
+    engine._turn_tool_fact_notes = []
+    engine._record_turn_tool_fact("tool_search", "找到了 web_search")
+    engine._record_turn_tool_fact("wait", "等待中")
+    engine._record_turn_tool_fact("web_search", "RTX 5070 Ti 当前国内电商成交价约 6299-6899 元。")
+
+    assert len(engine._turn_tool_fact_notes) == 1
+    assert "[web_search]" in engine._turn_tool_fact_notes[0]
+
+    merged = reply_tool._merge_planner_turn_context(
+        {"msg_id": "m-1"},
+        planner_reference="",
+        plugin_reply_reference=engine._turn_plugin_reply_reference,
+        tool_fact_notes=engine._turn_tool_fact_notes,
+    )
+    assert merged["reply_reference"] == "群友在吹显卡行情，按sarcastic轻吐槽风格接话"
+    assert "[web_search]" in merged["_tool_facts_block"]
+    assert "6299-6899" in merged["_tool_facts_block"]
+
+    generator = object.__new__(BaseMaisakaReplyGenerator)
+    monkeypatch.setattr(generator, "_select_temporary_reply_style", lambda: "")
+    monkeypatch.setattr(generator, "_select_reply_style", lambda: "自然口语")
+    monkeypatch.setattr(generator, "_build_reply_attachment_prompt", lambda **kwargs: "")
+    retro_ctx = generator._build_retro_template_context(
+        chat_history=[],
+        reply_message=None,
+        reply_reason="",
+        reply_reference=merged["reply_reference"],
+        expression_habits="",
+        reply_requirements="",
+        extra_info_block="",
+        tool_facts_block=merged["_tool_facts_block"],
+    )
+    assert "以下是过往背景记忆" not in retro_ctx["extra_info_block"]
+    assert "6299-6899" in retro_ctx["extra_info_block"]
+    assert retro_ctx["planner_reasoning"] == "群友在吹显卡行情，按sarcastic轻吐槽风格接话"
+
+
+@pytest.mark.asyncio
+async def test_planner_handoff_stores_raw_reply_reference(turn):
+    runtime, manager, policy, _ = turn
+    refs: list[str] = []
+    runtime._set_pending_planner_reply_reference = refs.append
+    manager.invoke_hook.return_value.kwargs["result"] = {
+        "action": "planner",
+        "message_id": "one",
+        "reply_reference": "顺着吐槽风接话，查实后再回",
+        "detail": "Curator planner",
+        "metadata": {"provider": "curator", "tone": "sarcastic", "emoji": "none"},
+    }
+    assert not await policy.run()
+    assert refs == ["顺着吐槽风接话，查实后再回"]

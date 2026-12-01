@@ -12,7 +12,7 @@ Episode 聚合与落库服务。
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import asyncio
 import json
@@ -172,13 +172,25 @@ class EpisodeService:
             enriched.append(item)
         return enriched
 
+    def _tail_absorb_max_paragraphs(self) -> int:
+        return max(1, int(self._cfg("episode.tail_absorb_max_paragraphs", 2)))
+
+    def _grouping_limits(self) -> Tuple[int, int, float]:
+        return (
+            max(1, int(self._cfg("episode.max_paragraphs_per_call", 20))),
+            max(200, int(self._cfg("episode.max_chars_per_call", 6000))),
+            max(
+                60.0,
+                float(self._cfg("episode.source_time_window_hours", 24)) * 3600.0,
+            ),
+        )
+
     def _group_input_fingerprint(self, group: Dict[str, Any]) -> str:
-        """计算分组输入版本，只有会影响分段或派生字段的内容进入指纹。"""
+        """计算分组输入版本，只有会影响分段模型输入或结构边界的内容进入指纹。"""
         paragraphs = sorted(list(group.get("paragraphs") or []), key=self._paragraph_sort_key)
         paragraph_payloads: List[Dict[str, Any]] = []
         for paragraph in paragraphs:
             paragraph_hash = str(paragraph.get("hash", "") or "").strip()
-            participant_names = list(paragraph.get("_participant_names") or [])
             paragraph_payloads.append(
                 {
                     "hash": paragraph_hash,
@@ -189,35 +201,42 @@ class EpisodeService:
                     "event_time_end": self._to_optional_float(paragraph.get("event_time_end")),
                     "time_granularity": str(paragraph.get("time_granularity", "") or "").strip(),
                     "time_confidence": self._clamp_score(paragraph.get("time_confidence"), default=1.0),
-                    "participants": participant_names,
                 }
             )
         segmentation_generation = group.get("_segmentation_generation")
         if not isinstance(segmentation_generation, dict):
             segmentation_generation = self.segmentation_service.generation_signature()
+        max_paragraphs, max_chars, window_seconds = self._grouping_limits()
         fingerprint_payload = {
             "source": str(group.get("source", "") or "").strip(),
             "segmentation_generation": segmentation_generation,
             "grouping": {
-                "max_paragraphs_per_call": max(1, int(self._cfg("episode.max_paragraphs_per_call", 20))),
-                "max_chars_per_call": max(200, int(self._cfg("episode.max_chars_per_call", 6000))),
-                "source_time_window_hours": max(
-                    60.0,
-                    float(self._cfg("episode.source_time_window_hours", 24)) * 3600.0,
-                ),
+                "max_paragraphs_per_call": max_paragraphs,
+                "max_chars_per_call": max_chars,
+                "source_time_window_hours": window_seconds,
             },
             "paragraphs": paragraph_payloads,
         }
         return compute_hash(json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True))
 
     @staticmethod
+    def _is_cached_group_valid(cached: Sequence[Dict[str, Any]]) -> bool:
+        return bool(cached) and not any(
+            not str(episode.get("title", "") or "").strip()
+            or not str(episode.get("summary", "") or "").strip()
+            or str(episode.get("segmentation_model", "") or "").strip() == "fallback_rule"
+            for episode in cached
+        )
+
+    @classmethod
     def _reusable_group_payloads(
+        cls,
         group: Dict[str, Any],
         input_fingerprint: str,
         cached_by_fingerprint: Dict[str, List[Dict[str, Any]]],
     ) -> List[Dict[str, Any]]:
         cached = cached_by_fingerprint.get(input_fingerprint, [])
-        if not cached:
+        if not cls._is_cached_group_valid(cached):
             return []
         group_hashes = [
             str(item.get("hash", "") or "").strip()
@@ -232,69 +251,57 @@ class EpisodeService:
         ]
         if not set(cached_hashes).issubset(set(group_hashes)):
             return []
-        if any(
-            not str(episode.get("title", "") or "").strip()
-            or not str(episode.get("summary", "") or "").strip()
-            or str(episode.get("segmentation_model", "") or "").strip() == "fallback_rule"
-            for episode in cached
-        ):
-            return []
         return [dict(episode) for episode in cached]
 
-    def group_paragraphs(self, paragraphs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """
-        按 source + 时间邻近窗口组批，并受段落数/字符数上限约束。
-        """
-        if not paragraphs:
-            return []
+    def _split_temporal_components(
+        self,
+        items: List[Dict[str, Any]],
+        *,
+        window_seconds: float,
+    ) -> List[List[Dict[str, Any]]]:
+        ordered = sorted(items, key=self._paragraph_sort_key)
+        temporal_components: List[List[Dict[str, Any]]] = []
+        component: List[Dict[str, Any]] = []
+        frontier_end: Optional[float] = None
 
-        max_paragraphs = max(1, int(self._cfg("episode.max_paragraphs_per_call", 20)))
-        max_chars = max(200, int(self._cfg("episode.max_chars_per_call", 6000)))
-        window_seconds = max(
-            60.0,
-            float(self._cfg("episode.source_time_window_hours", 24)) * 3600.0,
-        )
-
-        by_source: Dict[str, List[Dict[str, Any]]] = {}
-        for paragraph in paragraphs:
-            source = str(paragraph.get("source", "") or "").strip()
-            by_source.setdefault(source, []).append(paragraph)
-
-        groups: List[Dict[str, Any]] = []
-        for source, items in by_source.items():
-            ordered = sorted(items, key=self._paragraph_sort_key)
-            temporal_components: List[List[Dict[str, Any]]] = []
-            component: List[Dict[str, Any]] = []
-            frontier_end: Optional[float] = None
-
-            for paragraph in ordered:
-                interval_start, interval_end = self._paragraph_interval(paragraph)
-                if component and frontier_end is not None and interval_start > frontier_end + window_seconds:
-                    temporal_components.append(component)
-                    component = []
-                    frontier_end = None
-                component.append(paragraph)
-                frontier_end = interval_end if frontier_end is None else max(frontier_end, interval_end)
-            if component:
+        for paragraph in ordered:
+            interval_start, interval_end = self._paragraph_interval(paragraph)
+            if component and frontier_end is not None and interval_start > frontier_end + window_seconds:
                 temporal_components.append(component)
+                component = []
+                frontier_end = None
+            component.append(paragraph)
+            frontier_end = interval_end if frontier_end is None else max(frontier_end, interval_end)
+        if component:
+            temporal_components.append(component)
+        return temporal_components
 
-            # 时间连通性不受模型调用上限影响；上限只在已确定的连通分量内切块。
-            for temporal_component in temporal_components:
-                current: List[Dict[str, Any]] = []
+    @staticmethod
+    def _chunk_component_paragraphs(
+        source: str,
+        paragraphs: List[Dict[str, Any]],
+        *,
+        max_paragraphs: int,
+        max_chars: int,
+    ) -> List[Dict[str, Any]]:
+        groups: List[Dict[str, Any]] = []
+        current: List[Dict[str, Any]] = []
+        current_chars = 0
+        for paragraph in paragraphs:
+            content_len = len(str(paragraph.get("content", "") or ""))
+            if current and (
+                len(current) >= max_paragraphs or current_chars + content_len > max_chars
+            ):
+                groups.append({"source": source, "paragraphs": current})
+                current = []
                 current_chars = 0
-                for paragraph in temporal_component:
-                    content_len = len(str(paragraph.get("content", "") or ""))
-                    if current and (
-                        len(current) >= max_paragraphs or current_chars + content_len > max_chars
-                    ):
-                        groups.append({"source": source, "paragraphs": current})
-                        current = []
-                        current_chars = 0
-                    current.append(paragraph)
-                    current_chars += content_len
-                if current:
-                    groups.append({"source": source, "paragraphs": current})
+            current.append(paragraph)
+            current_chars += content_len
+        if current:
+            groups.append({"source": source, "paragraphs": current})
+        return groups
 
+    def _sort_groups(self, groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         groups.sort(
             key=lambda group: (
                 self._paragraph_anchor(group["paragraphs"][0]) if group.get("paragraphs") else 0.0,
@@ -303,6 +310,149 @@ class EpisodeService:
             )
         )
         return groups
+
+    def group_paragraphs(self, paragraphs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        按 source + 时间邻近窗口组批，并受段落数/字符数上限约束。
+        """
+        if not paragraphs:
+            return []
+
+        max_paragraphs, max_chars, window_seconds = self._grouping_limits()
+        by_source: Dict[str, List[Dict[str, Any]]] = {}
+        for paragraph in paragraphs:
+            source = str(paragraph.get("source", "") or "").strip()
+            by_source.setdefault(source, []).append(paragraph)
+
+        groups: List[Dict[str, Any]] = []
+        for source, items in by_source.items():
+            # 时间连通性不受模型调用上限影响；上限只在已确定的连通分量内切块。
+            for temporal_component in self._split_temporal_components(items, window_seconds=window_seconds):
+                groups.extend(
+                    self._chunk_component_paragraphs(
+                        source,
+                        temporal_component,
+                        max_paragraphs=max_paragraphs,
+                        max_chars=max_chars,
+                    )
+                )
+
+        return self._sort_groups(groups)
+
+    def _select_locked_component_spans(
+        self,
+        *,
+        source: str,
+        component: List[Dict[str, Any]],
+        generation: Dict[str, Any],
+        cached_by_fingerprint: Dict[str, List[Dict[str, Any]]],
+        max_paragraphs: int,
+        max_chars: int,
+    ) -> List[Tuple[int, int]]:
+        index_by_hash: Dict[str, int] = {}
+        char_lens: List[int] = []
+        for idx, paragraph in enumerate(component):
+            paragraph_hash = str(paragraph.get("hash", "") or "").strip()
+            if paragraph_hash and paragraph_hash not in index_by_hash:
+                index_by_hash[paragraph_hash] = idx
+            char_lens.append(len(str(paragraph.get("content", "") or "")))
+
+        candidates: List[Tuple[int, int]] = []
+        for input_fingerprint, cached_episodes in cached_by_fingerprint.items():
+            if not self._is_cached_group_valid(cached_episodes):
+                continue
+            evidence_hashes = [
+                str(paragraph_hash).strip()
+                for episode in cached_episodes
+                for paragraph_hash in (episode.get("evidence_ids") or [])
+                if str(paragraph_hash).strip()
+            ]
+            if not evidence_hashes or any(h not in index_by_hash for h in evidence_hashes):
+                continue
+            indices = [index_by_hash[h] for h in evidence_hashes]
+            lo = min(indices)
+            hi = max(indices) + 1
+            if hi - lo > max_paragraphs or sum(char_lens[lo:hi]) > max_chars:
+                continue
+            candidate_group = {
+                "source": source,
+                "paragraphs": component[lo:hi],
+                "_segmentation_generation": generation,
+            }
+            if self._group_input_fingerprint(candidate_group) == input_fingerprint:
+                candidates.append((lo, hi))
+
+        accepted: List[Tuple[int, int]] = []
+        cursor = 0
+        for lo, hi in sorted(candidates, key=lambda span: (span[0], -span[1])):
+            if lo >= cursor:
+                accepted.append((lo, hi))
+                cursor = hi
+
+        # 仅当旧尾批段落数低于 tail_absorb_limit（默认 2）时才允许解锁吸收新段落，
+        # 防止随着段落逐条追加对整批反复 O(N^2) 重切。
+        tail_absorb_limit = min(max_paragraphs, self._tail_absorb_max_paragraphs())
+        retained: List[Tuple[int, int]] = []
+        total = len(component)
+        for idx, (lo, hi) in enumerate(accepted):
+            next_bound = accepted[idx + 1][0] if idx + 1 < len(accepted) else total
+            if hi < next_bound and (hi - lo) < tail_absorb_limit:
+                if sum(char_lens[lo:hi]) + char_lens[hi] <= max_chars:
+                    continue
+            retained.append((lo, hi))
+        return retained
+
+    def _build_incremental_groups(
+        self,
+        paragraphs: List[Dict[str, Any]],
+        *,
+        generation: Dict[str, Any],
+        cached_by_fingerprint: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        if not cached_by_fingerprint:
+            return self.group_paragraphs(paragraphs)
+
+        max_paragraphs, max_chars, window_seconds = self._grouping_limits()
+        by_source: Dict[str, List[Dict[str, Any]]] = {}
+        for paragraph in paragraphs:
+            source = str(paragraph.get("source", "") or "").strip()
+            by_source.setdefault(source, []).append(paragraph)
+
+        groups: List[Dict[str, Any]] = []
+        for source, items in by_source.items():
+            for component in self._split_temporal_components(items, window_seconds=window_seconds):
+                locked_spans = self._select_locked_component_spans(
+                    source=source,
+                    component=component,
+                    generation=generation,
+                    cached_by_fingerprint=cached_by_fingerprint,
+                    max_paragraphs=max_paragraphs,
+                    max_chars=max_chars,
+                )
+                cursor = 0
+                for lo, hi in locked_spans:
+                    if cursor < lo:
+                        groups.extend(
+                            self._chunk_component_paragraphs(
+                                source,
+                                component[cursor:lo],
+                                max_paragraphs=max_paragraphs,
+                                max_chars=max_chars,
+                            )
+                        )
+                    groups.append({"source": source, "paragraphs": component[lo:hi]})
+                    cursor = hi
+                if cursor < len(component):
+                    groups.extend(
+                        self._chunk_component_paragraphs(
+                            source,
+                            component[cursor:],
+                            max_paragraphs=max_paragraphs,
+                            max_chars=max_chars,
+                        )
+                    )
+
+        return self._sort_groups(groups)
 
     def _compute_time_meta(
         self, paragraphs: List[Dict[str, Any]]
@@ -573,7 +723,6 @@ class EpisodeService:
             }
 
         paragraphs = await asyncio.to_thread(self._enrich_paragraph_participants, paragraphs)
-        groups = self.group_paragraphs(paragraphs)
         existing_episodes = await asyncio.to_thread(self.metadata_store.get_episodes_by_source, token)
         cached_empty_groups = set(await asyncio.to_thread(
             self.metadata_store.get_episode_empty_group_fingerprints, token,
@@ -584,6 +733,11 @@ class EpisodeService:
             input_fingerprint = str(episode.get("input_fingerprint", "") or "").strip()
             if input_fingerprint:
                 cached_by_fingerprint.setdefault(input_fingerprint, []).append(episode)
+        groups = self._build_incremental_groups(
+            paragraphs,
+            generation=generation,
+            cached_by_fingerprint=cached_by_fingerprint,
+        )
         payloads: List[Dict[str, Any]] = []
         fallback_count = 0
         reused_group_count = 0

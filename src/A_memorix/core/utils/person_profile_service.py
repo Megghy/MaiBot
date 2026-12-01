@@ -8,7 +8,7 @@ person_id -> 用户名/别名 -> 图谱关系 + 向量证据 -> 证据总结画�
 import hashlib
 import json
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from json_repair import repair_json
 from sqlalchemy import or_
@@ -41,12 +41,17 @@ from .model_routing import (
     get_text_generation_model_tasks,
     pick_text_generation_task,
 )
-from .profile_text import build_profile_injection_text, build_structured_profile_text
+from .profile_text import (
+    build_profile_injection_text,
+    build_structured_profile_text,
+    normalize_profile_item_text,
+    profile_bullet_dedup_keys,
+)
 
 logger = get_logger("A_Memorix.PersonProfileService")
 
 PROFILE_CLASSIFICATION_REQUEST_TYPE = "A_Memorix.PersonProfileEvidenceClassify"
-PROFILE_GENERATION_VERSION = 3
+PROFILE_GENERATION_VERSION = 5
 
 
 class PersonProfileService:
@@ -139,8 +144,23 @@ class PersonProfileService:
         stable_vector_evidence = [
             {key: value for key, value in item.items() if key != "score"} for item in vector_evidence
         ]
-        # 只过滤已知的检索评分字段，保留来源类型及其他证据元数据，原始证据不变。
-        ignored_metadata_fields = {"score_breakdown", "bm25_score", "ppr_signal", "ppr_focus_entity_count", "ppr_boost"}
+        # 过滤检索阶段附加的动态评分与召回诊断字段，避免无实质证据变化时指纹漂移。
+        ignored_metadata_fields = {
+            "score_breakdown",
+            "bm25_score",
+            "ppr_signal",
+            "ppr_focus_entity_count",
+            "ppr_boost",
+            "evidence_items",
+            "dual_pool_sources",
+            "posterior_original_score",
+            "posterior_competition_breakdown",
+            "posterior_competition_source",
+            "retrieval_score",
+            "vector_score",
+            "sparse_score",
+            "graph_score",
+        }
         for item in stable_vector_evidence:
             if "metadata" in item:
                 item["metadata"] = {
@@ -607,24 +627,97 @@ class PersonProfileService:
             limit=max(1, int(limit)),
         )
 
+    def _collect_claimed_paragraph_hashes(self, fact_claims: Sequence[Dict[str, Any]]) -> set[str]:
+        reader = getattr(self.metadata_store, "get_claim_supporting_paragraph_hashes", None)
+        if not callable(reader) or not fact_claims:
+            return set()
+        claim_ids = [
+            str(claim.get("claim_id", "") or "").strip()
+            for claim in fact_claims
+            if str(claim.get("claim_id", "") or "").strip()
+        ]
+        if not claim_ids:
+            return set()
+        return {str(h or "").strip() for h in (reader(claim_ids) or ()) if str(h or "").strip()}
+
+    @staticmethod
+    def _expanded_profile_dedup_keys(
+        text: str,
+        *,
+        primary_name: str = "",
+        aliases: Sequence[str] = (),
+    ) -> Tuple[str, ...]:
+        base_keys = list(profile_bullet_dedup_keys(text, primary_name=primary_name))
+        if not base_keys:
+            return ()
+        normalized = normalize_profile_item_text(text, primary_name=primary_name)
+        subject_tokens = sorted(
+            {
+                str(token or "").strip()
+                for token in (primary_name, *(aliases or ()))
+                if str(token or "").strip()
+            },
+            key=len,
+            reverse=True,
+        )
+        for subject in subject_tokens:
+            if not normalized.startswith(subject):
+                continue
+            rest = normalized[len(subject) :].lstrip()
+            for candidate_rest in (
+                rest,
+                *(
+                    rest[len(filler) :].lstrip()
+                    for filler in ("正在", "最近在", "目前在", "在")
+                    if rest.startswith(filler) and len(rest) > len(filler) + 2
+                ),
+            ):
+                for variant in (f"{subject}{candidate_rest}", candidate_rest):
+                    for key in profile_bullet_dedup_keys(variant, primary_name=primary_name):
+                        if variant is candidate_rest and len(key) < 6:
+                            continue
+                        if key not in base_keys:
+                            base_keys.append(key)
+        return tuple(base_keys)
+
     def _merge_fact_claim_buckets(
         self,
         classified_buckets: Dict[str, List[str]],
         fact_claims: List[Dict[str, Any]],
+        *,
+        primary_name: str = "",
+        aliases: Sequence[str] = (),
     ) -> Dict[str, List[str]]:
-        """将账本事实置于分类证据之前，保证 top-k 抖动不能挤出稳定事实。"""
+        """将账本事实置于分类证据之前，并跨段落消除重复或标点/括号/人称改写。"""
 
         merged: Dict[str, List[str]] = {key: [] for key in classified_buckets}
+        seen_keys: set[str] = set()
         for claim in fact_claims:
             section = str(claim.get("profile_section", "stable_facts") or "stable_facts").strip()
             if section not in merged:
                 raise ValueError(f"事实 claim 使用了未知画像段落: {section}")
-            text = str(claim.get("value_text", "") or "").strip()
+            text = normalize_profile_item_text(claim.get("value_text", ""), primary_name=primary_name)
             if text:
-                self._append_profile_bucket(merged, section, text)
+                self._append_profile_bucket(
+                    merged,
+                    section,
+                    text,
+                    seen_keys=seen_keys,
+                    primary_name=primary_name,
+                    aliases=aliases,
+                )
         for section, values in classified_buckets.items():
             for value in values:
-                self._append_profile_bucket(merged, section, value)
+                text = normalize_profile_item_text(value, primary_name=primary_name)
+                if text:
+                    self._append_profile_bucket(
+                        merged,
+                        section,
+                        text,
+                        seen_keys=seen_keys,
+                        primary_name=primary_name,
+                        aliases=aliases,
+                    )
         return merged
 
     @staticmethod
@@ -892,9 +985,7 @@ class PersonProfileService:
             text = self._format_relation_evidence_text(rel)
             if not text:
                 continue
-            bucket = self._guess_profile_bucket(text)
-            if bucket == "stable_facts":
-                bucket = "relationship_settings"
+            bucket = self._classify_relation_edge_bucket(rel, text)
             self._append_profile_bucket(buckets, bucket, text)
 
         for item in vector_evidence:
@@ -916,6 +1007,7 @@ class PersonProfileService:
         relation_edges: List[Dict[str, Any]],
         vector_evidence: List[Dict[str, Any]],
         memory_traits: List[str],
+        existing_claims: Optional[Sequence[str]] = None,
     ) -> Dict[str, List[str]]:
         """用 LLM 辅助证据分桶，失败时返回规则结果。"""
         fallback = self._classify_profile_evidence_rule_based(
@@ -940,6 +1032,7 @@ class PersonProfileService:
             primary_name=primary_name,
             aliases=aliases,
             candidates=candidates,
+            existing_claims=existing_claims,
         )
         try:
             result = await generate_with_resolved_model(
@@ -981,25 +1074,35 @@ class PersonProfileService:
         primary_name: str,
         aliases: List[str],
         candidates: List[Dict[str, str]],
+        existing_claims: Optional[Sequence[str]] = None,
     ) -> str:
+        clean_claims = [str(item or "").strip() for item in (existing_claims or ()) if str(item or "").strip()]
+        existing_block = (
+            f"\n已入库账本事实（禁止在任何分类中重复输出、同义改写或把其中已涵盖的长期事实再写进近期互动）：\n"
+            f"{json.dumps(clean_claims, ensure_ascii=False, indent=2)}\n"
+            if clean_claims
+            else ""
+        )
         return (
             "你要把人物画像证据归类到固定段落。只根据证据归类，不要编造。\n"
             f"人物ID: {person_id}\n"
             f"主称呼: {primary_name}\n"
-            f"别名: {json.dumps(aliases, ensure_ascii=False)}\n\n"
+            f"别名: {json.dumps(aliases, ensure_ascii=False)}\n"
+            f"{existing_block}\n"
             "分类定义：\n"
-            "- identity_settings: 稳定身份、角色、长期自我描述、重要背景。\n"
-            "- relationship_settings: 与麦麦、群友、组织、作品角色等长期关系或称呼关系。\n"
-            "- stable_facts: 长期稳定、证据明确的人物事实。\n"
-            "- interaction_preferences: 互动偏好、雷点、沟通习惯、喜欢/讨厌的相处方式。\n"
-            "- recent_interactions: 最近发生、对当前聊天有帮助但不应上升为长期事实的内容。\n"
-            "- uncertain_notes: 证据不足、推测、玩笑、自嘲、临时状态或疑似偏好。\n\n"
+            "- identity_settings: 真实且长期稳定的身份、职业、角色、长期自我描述或重要背景；不要把玩梗自称或普通日常软件当成身份。\n"
+            "- relationship_settings: 仅限与麦麦、具体群友、家人、组织或作品角色的长期明确人际/从属/称呼关系；一次性的分享截图、转发、约玩、建议、推荐、询问、调侃、评价某作品或菜品绝不能归入此处。\n"
+            "- stable_facts: 脱离当前聊天仍成立的长期稳定事实或核心兴趣；玩梗吹牛、一次性吃喝消费吐槽、含“上下文中…”等未消解代词句不能归入此处。\n"
+            "- interaction_preferences: 本人长期稳定的互动偏好、雷点禁忌或沟通习惯；一次性的提议、约局或推荐不能归入此处。\n"
+            "- recent_interactions: 最近发生、对当前聊天有帮助但不应上升为长期事实或关系的互动事件（包括普通分享、约玩、建议、询问等）。\n"
+            "- uncertain_notes: 证据不足、推测、玩笑、吹牛自嘲、临时状态或疑似偏好。\n\n"
             "要求：\n"
-            "1. 每条内容必须是简短中文陈述句。\n"
+            "1. 每条内容必须是简短中文陈述句，直接使用人物主称呼（禁止写“目标人物”）；同义或反映同一件事的多条证据必须合并为最完整的一条，禁止同义重复或跨分类重复。\n"
             "2. 不要输出证据编号、hash 或置信度。\n"
-            "3. chat_summary 来源通常只能归入 recent_interactions 或 uncertain_notes。\n"
-            "4. 临时状态、计划、可能、似乎、玩笑类内容不能归入 stable_facts。\n"
-            "5. 只输出 JSON 对象，键为上述六类，值为字符串数组。\n\n"
+            "3. chat_summary 和普通事件类 relation 来源通常只能归入 recent_interactions 或 uncertain_notes。\n"
+            "4. 临时状态、计划、可能、似乎、玩笑类内容不能归入 stable_facts 或 relationship_settings。\n"
+            "5. 没有合格证据的分类请严格返回空数组 []，不要硬凑。\n"
+            "6. 只输出 JSON 对象，键为上述六类，值为字符串数组。\n\n"
             f"证据列表：\n{json.dumps(candidates, ensure_ascii=False, indent=2)}"
         )
 
@@ -1038,7 +1141,8 @@ class PersonProfileService:
     ) -> Dict[str, List[str]]:
         buckets: Dict[str, List[str]] = {key: [] for key in fallback}
         for key in buckets:
-            source_values = llm_result.get(key) or fallback.get(key) or []
+            # 当 LLM 主动返回空列表以剔除噪音时，保留其判断，不再回退塞入规则兜底垃圾
+            source_values = llm_result[key] if key in llm_result else (fallback.get(key) or [])
             for value in source_values:
                 self._append_profile_bucket(buckets, key, value)
         return buckets
@@ -1070,12 +1174,28 @@ class PersonProfileService:
             candidates.append({"id": f"evidence-{index}", "source_type": source_type, "text": content[:260]})
         return candidates
 
-    @staticmethod
-    def _append_profile_bucket(buckets: Dict[str, List[str]], bucket: str, text: str) -> None:
-        clean = str(text or "").strip().strip("- ")
+    @classmethod
+    def _append_profile_bucket(
+        cls,
+        buckets: Dict[str, List[str]],
+        bucket: str,
+        text: str,
+        *,
+        seen_keys: Optional[set[str]] = None,
+        primary_name: str = "",
+        aliases: Sequence[str] = (),
+    ) -> None:
+        clean = normalize_profile_item_text(text, primary_name=primary_name)
         if not clean:
             return
         values = buckets.setdefault(bucket, [])
+        keys = cls._expanded_profile_dedup_keys(clean, primary_name=primary_name, aliases=aliases)
+        if seen_keys is not None and keys:
+            if any(key in seen_keys for key in keys):
+                return
+            seen_keys.update(keys)
+            values.append(clean)
+            return
         if clean not in values:
             values.append(clean)
 
@@ -1088,6 +1208,83 @@ class PersonProfileService:
             return ""
         return f"{subject}{predicate}{obj}。"
 
+    _TRANSIENT_RELATION_VERBS = (
+        "分享",
+        "转发",
+        "建议",
+        "推荐",
+        "询问",
+        "问",
+        "计划",
+        "考虑",
+        "打算",
+        "准备",
+        "提议",
+        "约",
+        "调侃",
+        "称赞",
+        "吐槽",
+        "晒",
+        "预约",
+        "说明",
+        "表示",
+        "认为",
+        "想看",
+        "想玩",
+        "使用",
+        "购买",
+        "买了",
+        "发给",
+        "点外卖",
+        "@",
+    )
+    _RELATIONSHIP_TOKENS = (
+        "开发者",
+        "创建者",
+        "朋友",
+        "好友",
+        "挚友",
+        "群友",
+        "搭档",
+        "同伴",
+        "队友",
+        "同学",
+        "同事",
+        "兄弟",
+        "姐妹",
+        "夫妻",
+        "配偶",
+        "老爸",
+        "爸爸",
+        "父亲",
+        "老妈",
+        "妈妈",
+        "母亲",
+        "亲属",
+        "师父",
+        "徒弟",
+        "主人",
+        "关系",
+        "属于",
+        "所属",
+        "家庭组",
+    )
+
+    @classmethod
+    def _classify_relation_edge_bucket(cls, rel: Dict[str, Any], text: str) -> str:
+        """区分真实长期关系边与群聊瞬时动作边，避免动作三元组污染关系设定。"""
+        if cls._looks_uncertain_or_temporary(text):
+            return "uncertain_notes"
+        predicate = str(rel.get("predicate", "") or "").strip()
+        if any(token in predicate for token in cls._TRANSIENT_RELATION_VERBS):
+            return "recent_interactions"
+        if any(token in predicate for token in cls._RELATIONSHIP_TOKENS):
+            return "relationship_settings"
+        bucket = cls._guess_profile_bucket(text)
+        if bucket == "stable_facts":
+            return "relationship_settings" if any(token in text for token in cls._RELATIONSHIP_TOKENS) else "recent_interactions"
+        return bucket
+
     @classmethod
     def _guess_profile_bucket(cls, text: str) -> str:
         content = str(text or "").strip()
@@ -1097,10 +1294,10 @@ class PersonProfileService:
             return "uncertain_notes"
         if any(
             token in content
-            for token in ("身份", "职业", "工作", "学生", "老师", "作者", "画师", "设定", "角色", "来自")
+            for token in ("身份", "职业", "工作", "学生", "老师", "作者", "画师", "在职")
         ):
             return "identity_settings"
-        if any(token in content for token in ("关系", "朋友", "同事", "群友", "主人", "搭档", "称呼", "叫", "认识")):
+        if any(token in content for token in cls._RELATIONSHIP_TOKENS):
             return "relationship_settings"
         if any(
             token in content for token in ("喜欢", "讨厌", "偏好", "习惯", "不喜欢", "希望", "雷点", "介意", "更愿意")
@@ -1125,6 +1322,17 @@ class PersonProfileService:
             "现在",
             "刚刚",
             "最近",
+            "昨天",
+            "明天",
+            "后天",
+            "上周",
+            "昨晚",
+            "今晚",
+            "明晚",
+            "下个月",
+            "自称",
+            "上下文中",
+            "正在讨论的那",
             "计划",
             "打算",
             "玩笑",
@@ -1257,15 +1465,36 @@ class PersonProfileService:
                 payload["aliases"] = aliases
             return self._apply_manual_override(pid, payload)
 
+        claimed_paragraph_hashes = self._collect_claimed_paragraph_hashes(fact_claims)
+        unclaimed_vector_evidence = (
+            [
+                item
+                for item in vector_evidence
+                if str(item.get("hash", "") or "").strip() not in claimed_paragraph_hashes
+            ]
+            if claimed_paragraph_hashes
+            else vector_evidence
+        )
+        existing_claims = [
+            normalize_profile_item_text(claim.get("value_text", ""), primary_name=primary_name)
+            for claim in fact_claims
+        ]
+        existing_claims = [item for item in existing_claims if item]
         classified_buckets = await self._classify_profile_evidence(
             person_id=pid,
             primary_name=primary_name,
             aliases=aliases,
             relation_edges=relation_edges,
-            vector_evidence=vector_evidence,
+            vector_evidence=unclaimed_vector_evidence,
             memory_traits=memory_traits,
+            existing_claims=existing_claims,
         )
-        classified_buckets = self._merge_fact_claim_buckets(classified_buckets, fact_claims)
+        classified_buckets = self._merge_fact_claim_buckets(
+            classified_buckets,
+            fact_claims,
+            primary_name=primary_name,
+            aliases=aliases,
+        )
 
         evidence_ids = [
             str(item.get("hash", ""))

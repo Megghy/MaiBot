@@ -168,6 +168,7 @@ class RetroReplyPromptMixin:
             expression_habits=expression_habits,
             reply_requirements=reply_requirements,
             extra_info_block=str((reply_tool_args or {}).get("_extra_info_block") or ""),
+            tool_facts_block=str((reply_tool_args or {}).get("_tool_facts_block") or ""),
         )
         reference_text = "".join(
             str(template_context.get(key) or "")
@@ -379,6 +380,7 @@ class RetroReplyPromptMixin:
         expression_habits: str,
         reply_requirements: str,
         extra_info_block: str = "",
+        tool_facts_block: str = "",
     ) -> Dict[str, str]:
         """按旧版的块顺序准备模板占位符内容。"""
 
@@ -397,7 +399,9 @@ class RetroReplyPromptMixin:
             # 复古回复器对齐训练分布：表达习惯参考块在训练数据中仅 bdpan 源少量出现，
             # 线上动态注入会把回复带向套用句式模板、变书面。retro 路径跳过该块。
             "expression_habits_block": "",
-            "extra_info_block": self._build_retro_extra_info_block(merged_extra),
+            "extra_info_block": "\n\n".join(
+                part for part in (self._build_retro_extra_info_block(merged_extra), tool_facts_block.strip()) if part
+            ),
             "dialogue_prompt": self._build_retro_dialogue_block(chat_history),
             "time_block": f"当前时间：{format_prompt_datetime()}",
             "reply_target_block": self._build_retro_reply_target_block(reply_message, chat_history),
@@ -415,7 +419,7 @@ class RetroReplyPromptMixin:
         if not normalized_requirements:
             return ""
         return (
-            "以下是过往背景记忆与你近期的历史发言记录（背景记忆仅供遇到直接相关话题时辅助理解，无关时绝不提及；若包含你近期已说过的推荐或回答，遇到同类提问时必须换新内容，严禁跨天复读同样的菜名或车轱辘话）\n"
+            "以下是过往背景记忆与你近期的历史发言记录（背景记忆仅供遇到直接相关话题时辅助理解，无关时绝不提及；历史发言仅作防复读参考，遇到同类话题必须换新内容与新句式，严禁跨天复读或沿用相同句尾套路）\n"
             f"{normalized_requirements}\n"
             "以上背景记忆若与当前话头无关请直接忽略。"
         )

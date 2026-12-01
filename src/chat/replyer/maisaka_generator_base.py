@@ -668,6 +668,20 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
     def _uses_retro_prompt(self) -> bool:
         return global_config.debug.replyer_retro_prompt
 
+    @staticmethod
+    def _detect_leaked_thought_reason(response_text: str) -> str:
+        """检测回复正文中是否意外泄漏了模型内部思考草稿或推理标记。"""
+        stripped = (response_text or "").strip()
+        if not stripped:
+            return ""
+        if re.match(r"^(?:h?thought|<thought>|<think>|thinking\s+process\s*:)\b", stripped, re.IGNORECASE):
+            return "上一次回复正文以内部思考标记开头并泄漏了推理草稿，请只输出最终要发送的一句话，禁止输出任何思考过程或 thought 标记。"
+        if re.search(r"</?(?:thought|think)>", stripped, re.IGNORECASE):
+            return "上一次回复正文包含了思考标签，请只输出最终发送内容，不要包含 <thought> 或 <think> 标签。"
+        if ("\n检查字数和要求：" in stripped or "\n就发这个！" in stripped) and len(stripped) > 80:
+            return "上一次回复正文泄漏了多段自我检查草稿，请直接输出最终那一句回复。"
+        return ""
+
     @defer_context_image_encoding(lambda items: items)
     def _build_request_messages(
         self,
@@ -727,6 +741,15 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         if expression_habits.strip():
             items.append(
                 ContextItemBuilder().set_role(RoleType.User).add_text_content(expression_habits.strip()).build()
+            )
+        extra_context_text = "\n\n".join(
+            text
+            for key in ("_extra_info_block", "_tool_facts_block")
+            if (text := str((reply_tool_args or {}).get(key) or "").strip())
+        )
+        if extra_context_text:
+            items.append(
+                ContextItemBuilder().set_role(RoleType.User).add_text_content(extra_context_text).build()
             )
         if temporary_reply_style_message:
             items.append(
@@ -1365,6 +1388,11 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
             matched_regex_pattern = str(after_response_kwargs.get("matched_regex_pattern") or "").strip()
             matched_regex_description = str(after_response_kwargs.get("matched_regex_description") or "").strip()
             retry_reason = str(after_response_kwargs.get("retry_reason") or "").strip()
+            # 防止模型将内部思考草稿或 thought 标记直接泄漏到回复正文
+            leaked_thought_reason = self._detect_leaked_thought_reason(response_text)
+            if leaked_thought_reason:
+                retry_requested = True
+                retry_reason = "；".join(filter(None, (retry_reason, leaked_thought_reason)))
             # 复古回复偶尔会脱离话题询问句号；每次生成流程仅为这两种句式重生成一次。
             if (
                 self._uses_retro_prompt()
@@ -1439,6 +1467,14 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     f"response={self._normalize_content(response_text, limit=300)!r}"
                 )
             break
+
+        if leaked_thought_reason := self._detect_leaked_thought_reason(response_text):
+            logger.error(
+                "Maisaka 回复器在重试后仍检测到思考内容泄漏，已拦截发送: "
+                f"session={preview_chat_id} reason={leaked_thought_reason} "
+                f"response={self._normalize_content(response_text, limit=300)!r}"
+            )
+            response_text = ""
 
         generation_result.generation_attempts = tuple(all_generation_attempts)
         result.success = bool(response_text)

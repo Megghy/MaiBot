@@ -30,6 +30,17 @@ from .person_fact_reverification import reclassify_historical_person_facts
 logger = get_logger("memory_flow_service")
 
 
+_VALID_PERSON_FACT_SECTIONS = frozenset(
+    {"identity_settings", "relationship_settings", "interaction_preferences", "stable_facts"}
+)
+_UNRESOLVED_FACT_PHRASES = (
+    "上下文中正在讨论",
+    "上下文中的",
+    "某种病",
+    "某件事",
+)
+
+
 @dataclass
 class PersonFactEvidence:
     target_messages: List[Any]
@@ -176,8 +187,9 @@ class PersonFactWritebackService:
         ]
         for item in facts:
             fact = str(item.get("fact", "") if isinstance(item, dict) else item).strip()
-            if not fact:
+            if not fact or self._is_low_quality_fact(fact):
                 continue
+            fact_claim = self._build_fact_claim_payload(item)
             # 语义判断由提取模型完成，来源 ID 由本次实际输入的消息确定。
             # 记录完整的提取上下文，不把模型生成的消息 ID 写成真实证据。
             await store_person_memory_from_answer(
@@ -187,7 +199,7 @@ class PersonFactWritebackService:
                 person_id=str(getattr(target_person, "person_id", "") or "").strip(),
                 evidence_source="user_supported",
                 evidence_message_ids=evidence_message_ids,
-                fact_claim={"authority": "direct_user", "stability": "stable", "profile_section": "stable_facts"},
+                fact_claim=fact_claim,
             )
 
     def _resolve_target_person(self, message: Any) -> Optional[Person]:
@@ -407,9 +419,49 @@ class PersonFactWritebackService:
         target_marker = " [目标用户发言]" if mark_target else ""
         return f"{prefix}{text}{target_marker}"
 
+    @staticmethod
+    def _is_low_quality_fact(fact: str) -> bool:
+        text = str(fact or "").strip()
+        if len(text) < 4:
+            return True
+        return any(phrase in text for phrase in _UNRESOLVED_FACT_PHRASES)
+
+    @staticmethod
+    def _build_fact_claim_payload(item: Any) -> Dict[str, str]:
+        if isinstance(item, dict):
+            raw_stability = str(item.get("stability", "stable") or "stable").strip().casefold()
+            if raw_stability == "uncertain":
+                return {
+                    "authority": "direct_user",
+                    "stability": "uncertain",
+                    "profile_section": "uncertain_notes",
+                }
+            raw_section = str(item.get("profile_section", "stable_facts") or "stable_facts").strip()
+            section = raw_section if raw_section in _VALID_PERSON_FACT_SECTIONS else "stable_facts"
+            return {
+                "authority": "direct_user",
+                "stability": "stable",
+                "profile_section": section,
+            }
+        return {
+            "authority": "direct_user",
+            "stability": "stable",
+            "profile_section": "stable_facts",
+        }
+
+    @staticmethod
+    def _resolve_extractor_task_name() -> str:
+        from src.services.service_task_resolver import get_available_models
+
+        available = get_available_models()
+        memory_task = available.get("memory")
+        if memory_task is not None and bool(getattr(memory_task, "model_list", None)):
+            return "memory"
+        return "utils"
+
     async def _extract_facts(self, person: Person, reply_text: str, user_evidence_text: str) -> List[Any]:
         person_name = str(getattr(person, "person_name", "") or getattr(person, "nickname", "") or person.person_id)
-        prompt = f"""你要从用户原始发言中提取“关于{person_name}的稳定事实”。
+        prompt = f"""你要从用户原始发言中提取“值得长期记住、且关于{person_name}的高价值稳定事实”。宁缺毋滥，大多数日常闲聊应直接输出 []。
 
 目标人物：{person_name}
 用户原始发言证据：
@@ -418,30 +470,33 @@ class PersonFactWritebackService:
 机器人回复：
 {reply_text}
 
-请只提取满足以下条件的事实：
+请只提取满足全部以下条件的事实：
 1. 事实值必须能被“目标用户原始发言”直接支持，不能只来自机器人回复或邻近上下文。
-2. 明确是关于目标人物本人的信息。
-3. 具有相对稳定性，可以作为长期记忆保存。
-4. 用简洁中文陈述句表达。
-5. 如果用户原始发言中出现“我/我的/自己”，默认指目标人物，请先改写成关于目标人物的第三人称事实再输出。
-6. 邻近上下文只能用于补全目标用户短答、省略、被追问的问题或代词指向。例如上下文问“你对什么过敏？”，目标用户答“青霉素”，可以提取“目标人物对青霉素过敏”。
-7. 如果完整事实只能靠机器人回复或邻近上下文中的新增事实值成立，而目标用户原始发言没有确认或给出该事实值，不要提取。
+2. 明确是关于目标人物本人的核心背景、长期人际/称呼关系、稳定互动偏好或重要长期兴趣/常用关键设备。
+3. 脱离当前这几句聊天语境后仍然清晰可读，禁止保留“上下文中正在讨论的那部影片”“某种病”“某人”等代词未消解句。
+4. 用简洁第三人称中文陈述句表达（如“我/我的/自己”一律改写为“{person_name}”或“他/她”）。
+5. 邻近上下文只能用于补全目标用户短答、省略或明确回答的问题（例如上下文问“你对什么过敏？”，用户答“青霉素”）。
 
-不要提取：
-- 机器人的情绪、计划、临时动作、客套话
-- 仅由机器人提出的建议、猜测、玩笑、回忆或承诺
-- 只适用于当前时刻的短期安排
-- 不确定、猜测、反问
-- 与目标人物无关的信息
+必须坚决忽略、不要提取：
+- 群聊玩梗、歌词/台词接龙、吹牛夸张、段子反串、角色扮演或带“哈哈/笑死/狗头/抽象”等调侃玩闹语气的发言（如夸张发财史、玩梗婚恋/家庭调侃、整活公告等；疑似玩梗或歌词套话一律忽略）
+- 一次性日常琐事、单次吃喝评价或零碎消费（如评价某家快餐鸡条、买了个小碗/零食、某地有没有某家店、今天忘打卡、某局游戏单次进度或某张梗图吐槽）
+- 拥有或使用毫无区分度的常见软件/日常物品（如“有Chrome浏览器”“使用某常用App”）
+- 机器人的情绪、计划、客套话，或仅由机器人提出的建议、玩笑与承诺
+- 只适用于当前时刻的短期安排、临时状态、不确定猜测或反问
 
-严格输出 JSON 数组，每项包含 fact、evidence_message_id、evidence_quote。证据片段必须逐字摘自目标用户原始发言。请勿编造消息 ID。例：
-[{{"fact":"他喜欢打游戏","evidence_message_id":"消息ID","evidence_quote":"我喜欢打游戏"}}]
-如果没有可写入的事实，输出 []"""
+每条保留的事实需标注：
+- profile_section：从 "identity_settings"（真实职业/长期身份背景）、"relationship_settings"（真实长期人际/亲属/组织/称呼关系）、"interaction_preferences"（明确长期相处偏好或雷点）、"stable_facts"（其他值得长期记住的稳定兴趣、重要经历或核心硬件）中择一
+- stability："stable"（确定长期事实）或 "uncertain"（仅有一定线索、未完全确认时使用；若明显是玩笑则直接丢弃）
+
+严格输出 JSON 数组，每项包含 fact、profile_section、stability、evidence_message_id、evidence_quote。证据片段必须逐字摘自目标用户原始发言。请勿编造消息 ID。例：
+[{{"fact":"{person_name}长期使用青轴机械键盘","profile_section":"stable_facts","stability":"stable","evidence_message_id":"消息ID","evidence_quote":"我一直用青轴键盘"}}]
+如果没有足够长期价值的事实，输出 []"""
         try:
-            if self._extractor is None:
+            task_name = self._resolve_extractor_task_name()
+            if self._extractor is None or getattr(self._extractor, "task_name", "") != task_name:
                 from src.services.llm_service import LLMServiceClient
 
-                self._extractor = LLMServiceClient(task_name="utils", request_type="A_Memorix.person_fact_writeback")
+                self._extractor = LLMServiceClient(task_name=task_name, request_type="A_Memorix.person_fact_writeback")
             response_result = await self._extractor.generate_response(prompt)
         except Exception as exc:
             logger.debug(f"人物事实提取模型调用失败: {exc}")
@@ -523,9 +578,11 @@ class PersonFactWritebackService:
 class ChatSummaryWritebackState:
     last_trigger_message_count: int = 0
     last_trigger_time: float = 0.0
+    last_failure_time: float = 0.0
 
 
 class ChatSummaryWritebackService:
+    FAILURE_RETRY_COOLDOWN_SECONDS = 60.0
     def __init__(self) -> None:
         self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=256)
         self._worker_task: Optional[asyncio.Task] = None
@@ -600,6 +657,11 @@ class ChatSummaryWritebackService:
         pending_message_count = max(0, total_message_count - state.last_trigger_message_count)
         if pending_message_count < threshold:
             return
+        if (
+            state.last_failure_time > 0.0
+            and (time.time() - state.last_failure_time) < self.FAILURE_RETRY_COOLDOWN_SECONDS
+        ):
+            return
 
         configured_context_length = self._context_length()
         context_length = self._effective_context_length(
@@ -628,6 +690,7 @@ class ChatSummaryWritebackService:
             group_id=self._extract_session_group_id(message),
         )
         if not getattr(result, "success", False):
+            state.last_failure_time = time.time()
             logger.warning(
                 f"聊天摘要自动写回失败: session_id={session_id} detail={getattr(result, 'detail', '')}",
             )
@@ -635,6 +698,7 @@ class ChatSummaryWritebackService:
 
         state.last_trigger_message_count = total_message_count
         state.last_trigger_time = time.time()
+        state.last_failure_time = 0.0
         logger.info(
             f"聊天摘要自动写回成功: session_id={session_id} trigger=message_threshold "
             f"total_messages={total_message_count} context_length={context_length} "
@@ -790,10 +854,11 @@ class ImageMemoryWritebackService:
             self._journal = ImageWritebackJournal(self._journal_path)
         self._stopping = False
         self._worker_task = asyncio.create_task(self._worker_loop(), name="A_Memorix.image_writeback")
-        self._compensation_task = asyncio.create_task(
-            self._compensation_loop(),
-            name="A_Memorix.image_description_compensation",
-        )
+        if self._compensation_enabled():
+            self._compensation_task = asyncio.create_task(
+                self._compensation_loop(),
+                name="A_Memorix.image_description_compensation",
+            )
 
     async def shutdown(self) -> None:
         self._stopping = True
@@ -829,6 +894,11 @@ class ImageMemoryWritebackService:
     def _enabled() -> bool:
         """接收与后台处理都服从长期记忆总开关和图片开关。"""
         return global_config.a_memorix.plugin.enabled and global_config.a_memorix.image_memory.enabled
+
+    @staticmethod
+    def _compensation_enabled() -> bool:
+        """逐图描述补偿会绕过消息阈值额外触发 ChatSummarization，默认关闭由常规摘要统一覆盖。"""
+        return bool(getattr(global_config.a_memorix.image_memory, "description_compensation_enabled", False))
 
     def list_jobs(self, status: str = "", limit: int = 25, offset: int = 0) -> Dict[str, Any]:
         # 管理服务独立读取任务，不启动消息接收或模型调用。
@@ -889,7 +959,7 @@ class ImageMemoryWritebackService:
         interval = max(0.1, float(global_config.a_memorix.image_memory.job_poll_interval_seconds))
         while not self._stopping:
             try:
-                if self._enabled():
+                if self._enabled() and self._compensation_enabled():
                     await self._process_description_compensations()
             except asyncio.CancelledError:
                 raise
@@ -1073,6 +1143,8 @@ class MemoryAutomationService:
         group = message.message_info.group_info
         if not message.platform.strip() or not user.user_id.strip():
             raise ValueError("消息缺少真实的发送者 platform/user_id")
+        if is_bot_self(message.platform, user.user_id):
+            return
         identity = {
             "platform": message.platform,
             "user_id": user.user_id,

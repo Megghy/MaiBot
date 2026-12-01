@@ -1920,6 +1920,16 @@ class AMemorixImageMemoryConfig(ConfigBase):
         ge=1,
         json_schema_extra={"label": {"zh_CN": "索引训练最小样本", "en_US": "Minimum index training samples", "ja_JP": "索引学習の最小サンプル数"}},
     )
+    description_compensation_enabled: bool = Field(
+        default=False,
+        json_schema_extra={
+            "label": {
+                "zh_CN": "启用逐图描述补偿摘要",
+                "en_US": "Enable per-image description summary compensation",
+                "ja_JP": "画像ごとの説明補償要約を有効化",
+            }
+        },
+    )
 
 
 class AMemorixEmbeddingFallbackConfig(ConfigBase):
@@ -3038,6 +3048,19 @@ class AMemorixEpisodeConfig(ConfigBase):
     )
     """来源任务租约时长秒数"""
 
+    source_debounce_seconds: float = Field(
+        default=300.0,
+        ge=0.0,
+        json_schema_extra={
+            "label": {
+                "zh_CN": "来源任务防抖间隔",
+                "en_US": "Source task debounce interval",
+                "ja_JP": "ソースタスクのデバウンス間隔",
+            },
+        },
+    )
+    """来源发生变更后至少等待的防抖秒数，用于合并相邻写入"""
+
     source_max_wait_seconds: float = Field(
         default=60.0,
         ge=0.0,
@@ -3050,6 +3073,19 @@ class AMemorixEpisodeConfig(ConfigBase):
         },
     )
     """来源持续写入时允许的最大防抖等待秒数"""
+
+    tail_absorb_max_paragraphs: int = Field(
+        default=2,
+        ge=1,
+        json_schema_extra={
+            "label": {
+                "zh_CN": "尾批重吸收段落上限",
+                "en_US": "Tail re-absorption paragraph limit",
+                "ja_JP": "末尾バッチ再吸収の段落上限",
+            },
+        },
+    )
+    """已缓存尾批段落数低于该值时才允许解锁合并新段落，避免 O(N^2) 重复切分"""
 
     max_paragraphs_per_call: int = Field(
         default=20,
@@ -3403,6 +3439,19 @@ class AMemorixMemoryEvolutionConfig(ConfigBase):
         },
     )
     """单轮处理的到期关系数量"""
+
+    temporal_chat_fact_ttl_hours: float = Field(
+        default=168.0,
+        ge=0.0,
+        json_schema_extra={
+            "label": {
+                "zh_CN": "短效聊天事实保留时长",
+                "en_US": "Temporal chat fact TTL (hours)",
+                "ja_JP": "短期チャット事実の保持時間",
+            },
+        },
+    )
+    """聊天摘要中普通日常事实（temporal）的保留小时数，到期后自动失效并归档，0表示永久保留"""
 
     def model_post_init(self, context: Optional[dict] = None) -> None:
         if self.revive_threshold <= self.prune_threshold:

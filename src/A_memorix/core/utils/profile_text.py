@@ -2,7 +2,45 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List
+import re
+from typing import Dict, Iterable, List, Tuple
+
+_PROFILE_PUNCT_RE = re.compile(r"[。\.！!？\?，,；;：:、（）\(\)《》「」『』“”\"'·\s]+")
+_PROFILE_PARENS_RE = re.compile(r"(?:（[^）]*）|\([^)]*\))")
+
+
+def normalize_profile_item_text(value: object, *, primary_name: str = "") -> str:
+    """规范化单条画像文本并消解“目标人物”占位称呼。"""
+
+    text = str(value or "").strip()
+    while text.startswith("-"):
+        text = text[1:].strip()
+    if not text:
+        return ""
+    name = str(primary_name or "").strip()
+    if name and "目标人物" in text:
+        text = text.replace("目标人物", name)
+    return text
+
+
+def _canonical_profile_key(text: str) -> str:
+    normalized = str(text or "").strip().lower().replace("本机器人", "机器人")
+    return _PROFILE_PUNCT_RE.sub("", normalized)
+
+
+def profile_bullet_dedup_keys(value: object, *, primary_name: str = "") -> Tuple[str, ...]:
+    """提取画像要点用于跨段落/去标点/去补充括号的规范化去重键。"""
+
+    text = normalize_profile_item_text(value, primary_name=primary_name)
+    if not text or text == "暂无":
+        return ()
+    full_key = _canonical_profile_key(text)
+    if not full_key:
+        return ()
+    without_parens = _canonical_profile_key(_PROFILE_PARENS_RE.sub("", text))
+    if without_parens and without_parens != full_key and len(without_parens) >= 6:
+        return (full_key, without_parens)
+    return (full_key,)
 
 
 PROFILE_SECTION_TITLES = (
@@ -41,19 +79,25 @@ def clean_profile_bullet(value: object) -> str:
     return f"- {text}"
 
 
-def dedupe_profile_bullets(values: Iterable[object], *, limit: int) -> List[str]:
+def dedupe_profile_bullets(
+    values: Iterable[object],
+    *,
+    limit: int,
+    seen_keys: set[str] | None = None,
+    primary_name: str = "",
+) -> List[str]:
     """去重并裁剪画像要点列表。"""
 
     bullets: List[str] = []
-    seen = set()
+    seen = seen_keys if seen_keys is not None else set()
     for value in values:
         bullet = clean_profile_bullet(value)
         if not bullet or bullet == PROFILE_EMPTY_ITEM:
             continue
-        key = bullet.lower()
-        if key in seen:
+        keys = profile_bullet_dedup_keys(bullet, primary_name=primary_name)
+        if not keys or any(key in seen for key in keys):
             continue
-        seen.add(key)
+        seen.update(keys)
         bullets.append(bullet)
         if len(bullets) >= max(1, int(limit)):
             break
@@ -82,13 +126,26 @@ def build_structured_profile_text(
     """构建固定格式的人物画像文本。"""
 
     alias_text = "、".join(str(item or "").strip() for item in aliases if str(item or "").strip())
+    shared_seen_keys: set[str] = set()
     sections = {
-        "身份设定": dedupe_profile_bullets(identity_settings, limit=4),
-        "关系设定": dedupe_profile_bullets(relationship_settings, limit=4),
-        "稳定了解": dedupe_profile_bullets(stable_facts, limit=6),
-        "相处偏好": dedupe_profile_bullets(interaction_preferences, limit=5),
-        "近期互动": dedupe_profile_bullets(recent_interactions, limit=3),
-        "不确定信息": dedupe_profile_bullets(uncertain_notes, limit=3),
+        "身份设定": dedupe_profile_bullets(
+            identity_settings, limit=4, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
+        "关系设定": dedupe_profile_bullets(
+            relationship_settings, limit=4, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
+        "稳定了解": dedupe_profile_bullets(
+            stable_facts, limit=6, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
+        "相处偏好": dedupe_profile_bullets(
+            interaction_preferences, limit=5, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
+        "近期互动": dedupe_profile_bullets(
+            recent_interactions, limit=3, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
+        "不确定信息": dedupe_profile_bullets(
+            uncertain_notes, limit=3, seen_keys=shared_seen_keys, primary_name=primary_name
+        ),
         "维护备注": [PROFILE_MAINTENANCE_NOTE],
     }
 

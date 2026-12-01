@@ -395,8 +395,46 @@ class FactDeduplicator:
             "relation_support": support,
         }
 
+    @staticmethod
+    def _resolve_commit_claim_attrs(
+        fact: Dict[str, Any],
+        classification: Dict[str, Any],
+        *,
+        scope_type: str,
+        observed_at: Optional[float],
+        temporal_ttl_seconds: Optional[float],
+    ) -> Dict[str, Any]:
+        """解析待提交事实的稳定性、归属段落与显式过期时间。"""
+        if fact.get("valid_to") is not None:
+            return {
+                "stability": str(fact.get("stability") or classification.get("stability", "temporal")),
+                "profile_section": str(
+                    fact.get("profile_section")
+                    or ("recent_interactions" if scope_type == "chat" else classification.get("profile_section", "stable_facts"))
+                ),
+                "valid_to": float(fact["valid_to"]),
+            }
+        retention = str(fact.get("retention", "") or "").strip().casefold()
+        if scope_type == "chat" and retention == "temporal" and temporal_ttl_seconds and temporal_ttl_seconds > 0:
+            base_time = float(observed_at if observed_at is not None else time.time())
+            return {
+                "stability": "temporal",
+                "profile_section": "recent_interactions",
+                "valid_to": base_time + float(temporal_ttl_seconds),
+            }
+        return {
+            "stability": classification.get("stability", "stable"),
+            "profile_section": classification.get("profile_section", "stable_facts"),
+            "valid_to": None,
+        }
+
     def commit(
-        self, plan: Dict[str, Any], paragraph_hash: str = "", classification: Dict[str, Any] | None = None
+        self,
+        plan: Dict[str, Any],
+        paragraph_hash: str = "",
+        classification: Dict[str, Any] | None = None,
+        *,
+        temporal_ttl_seconds: Optional[float] = None,
     ) -> List[str]:
         """决定可重复提交；每个来源只增加一次证据，不把疑似重复变成不确定事实。"""
         classification = classification or {}
@@ -414,6 +452,14 @@ class FactDeduplicator:
             paragraph = self.store.get_paragraph(target_paragraph)
             if paragraph is None or paragraph.get("is_deleted"):
                 raise ValueError("去重目标段落在提交前已删除")
+            observed_at = target.get("observed_at", plan["source"].get("observed_at"))
+            attrs = self._resolve_commit_claim_attrs(
+                fact,
+                classification,
+                scope_type=plan["scope_type"],
+                observed_at=observed_at,
+                temporal_ttl_seconds=temporal_ttl_seconds,
+            )
             if claim_id:
                 claim = self.store.get_fact_claim(claim_id)
                 if (
@@ -439,15 +485,16 @@ class FactDeduplicator:
                     authority="summary_derived"
                     if decision["action"] == "reuse" or plan["scope_type"] == "chat"
                     else classification.get("authority", "direct_user"),
-                    stability=classification.get("stability", "stable"),
-                    profile_section=classification.get("profile_section", "stable_facts"),
+                    stability=attrs["stability"],
+                    profile_section=attrs["profile_section"],
+                    valid_to=attrs["valid_to"],
                     evidence_metadata={
                         "fact_id": fact["fact_id"],
                         "source_managed": decision["action"] != "reuse",
                         "person_ids": fact.get("person_ids", []),
                     },
                     reason="dedup_fact_registered",
-                    observed_at=target.get("observed_at", plan["source"].get("observed_at")),
+                    observed_at=observed_at,
                 )
                 claim_id = claim["claim_id"]
             evidence = self.store.add_fact_evidence(
@@ -463,11 +510,25 @@ class FactDeduplicator:
                 observed_at=plan["source"].get("observed_at"),
             )
             if evidence["created"]:
+                refreshed_valid_to = (
+                    float(evidence["observed_at"]) + float(temporal_ttl_seconds)
+                    if temporal_ttl_seconds and temporal_ttl_seconds > 0
+                    else None
+                )
                 with self.store.transaction(immediate=True) as database:
-                    database.execute(
-                        "UPDATE fact_claims SET last_confirmed_at=MAX(last_confirmed_at,?), "
-                        "updated_at=MAX(updated_at,?) WHERE claim_id=?",
-                        (evidence["observed_at"], evidence["observed_at"], claim_id),
-                    )
+                    if refreshed_valid_to is not None:
+                        database.execute(
+                            "UPDATE fact_claims SET last_confirmed_at=MAX(last_confirmed_at,?), "
+                            "valid_to=CASE WHEN stability='temporal' AND valid_to IS NOT NULL "
+                            "THEN MAX(valid_to,?) ELSE valid_to END, "
+                            "updated_at=MAX(updated_at,?) WHERE claim_id=?",
+                            (evidence["observed_at"], refreshed_valid_to, evidence["observed_at"], claim_id),
+                        )
+                    else:
+                        database.execute(
+                            "UPDATE fact_claims SET last_confirmed_at=MAX(last_confirmed_at,?), "
+                            "updated_at=MAX(updated_at,?) WHERE claim_id=?",
+                            (evidence["observed_at"], evidence["observed_at"], claim_id),
+                        )
             resolved[fact["fact_id"]] = {"claim_id": claim_id, "paragraph_hash": target_paragraph}
         return [row["claim_id"] for row in resolved.values()]

@@ -613,3 +613,36 @@ async def test_generated_summary_uses_common_ingest_when_external_id_is_availabl
     assert len(plugin.calls) == 1
     assert plugin.calls[0]["source_type"] == "chat_summary"
     assert plugin.calls[0]["respect_filter"] is False
+
+
+def test_summary_facts_normalize_retention_and_read_temporal_ttl() -> None:
+    from src.A_memorix.core.utils.summary_importer import _normalize_summary_facts
+
+    normalized = _normalize_summary_facts(
+        [
+            {"fact_id": "f1", "text": "群友约定周末打游戏"},
+            {"fact_id": "f2", "text": "某人入职了新公司", "retention": "durable"},
+            {"fact_id": "f3", "text": "大家吐槽今天外卖不好吃", "retention": "temporal"},
+        ],
+        default_retention="temporal",
+    )
+    assert [row["retention"] for row in normalized] == ["temporal", "durable", "temporal"]
+
+    importer_default = SummaryImporter(
+        vector_store=None,
+        graph_store=None,
+        metadata_store=None,
+        embedding_manager=None,
+        plugin_config={},
+    )
+    assert importer_default._temporal_chat_fact_ttl_seconds() == 168.0 * 3600.0
+
+    importer_disabled = SummaryImporter(
+        vector_store=None,
+        graph_store=None,
+        metadata_store=None,
+        embedding_manager=None,
+        plugin_config={"memory": {"temporal_chat_fact_ttl_hours": 0}},
+    )
+    assert importer_disabled._temporal_chat_fact_ttl_seconds() is None
+

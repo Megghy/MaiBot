@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from html import escape
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional, Sequence
 
 import asyncio
 import difflib
@@ -155,6 +155,21 @@ class PlannerInterruptResult:
     retry_messages: list[SessionMessage]
 
 
+_NON_FACT_TOOL_NAMES = frozenset(
+    {
+        "reply",
+        "wait",
+        "stop",
+        "send_emoji",
+        "show_emoji_list",
+        "tool_search",
+        "subagent",
+        "subagent_status",
+        "subagent_stop",
+    }
+)
+
+
 class MaisakaReasoningEngine:
     """负责内部思考、推理与工具执行。"""
 
@@ -163,6 +178,8 @@ class MaisakaReasoningEngine:
         self._last_reasoning_content: str = ""
         self._active_logical_turn_id: str | None = None
         self._turn_passive_replyer: Optional[bool] = None
+        self._turn_plugin_reply_reference: str = ""
+        self._turn_tool_fact_notes: list[str] = []
 
     @property
     def passive_replyer_enabled(self) -> bool:
@@ -183,6 +200,18 @@ class MaisakaReasoningEngine:
         """返回当前完整模型—工具—模型循环的逻辑轮次 ID。"""
 
         return self._active_logical_turn_id
+
+    def _record_turn_tool_fact(self, tool_name: str, content: str) -> None:
+        """收集本轮查证类工具返回的客观信息，避免 Replyer 看不到检索结果。"""
+
+        if tool_name in _NON_FACT_TOOL_NAMES:
+            return
+        normalized = content.strip()
+        if not normalized:
+            return
+        if len(normalized) > 1800:
+            normalized = normalized[:1800].rstrip() + "\n...(已截断)"
+        self._turn_tool_fact_notes.append(f"[{tool_name}]\n{normalized}")
 
     def build_builtin_tool_handlers(self) -> dict[str, "BuiltinToolHandler"]:
         """构造 Maisaka 内置工具处理器映射。
@@ -658,6 +687,7 @@ class MaisakaReasoningEngine:
         round_index: int,
         round_text: str,
         state: CycleRuntimeState,
+        extra_injected_messages: Sequence[str] | None = None,
     ) -> None:
         """准备上下文并执行一次 Planner 请求。"""
 
@@ -683,6 +713,8 @@ class MaisakaReasoningEngine:
             deferred_tools_reminder=deferred_tools_reminder,
             round_text=round_text,
         )
+        if extra_injected_messages:
+            injected_user_messages.extend(msg for msg in extra_injected_messages if str(msg or "").strip())
         if not resolve_enable_visual_planner():
             log_pending_image_recognition_before_text_planner(
                 self._runtime._chat_history,
@@ -1030,7 +1062,11 @@ class MaisakaReasoningEngine:
                         continue
                     queued_trigger = "message"
                 turn_start_context = await self._prepare_turn_start_context(queued_trigger)
+                planner_decision_hint = self._runtime._consume_pending_planner_decision_hint()
+                self._turn_plugin_reply_reference = self._runtime._consume_pending_planner_reply_reference()
+                self._turn_tool_fact_notes = []
                 if turn_start_context.trigger_message is None:
+                    self._turn_plugin_reply_reference = ""
                     continue
 
                 cached_messages = turn_start_context.cached_messages
@@ -1071,6 +1107,9 @@ class MaisakaReasoningEngine:
                                 round_index=round_index,
                                 round_text=round_text,
                                 state=state,
+                                extra_injected_messages=(
+                                    [planner_decision_hint] if round_index == 0 and planner_decision_hint else None
+                                ),
                             )
                             cycle_detail.time_records["planner"] = state.planner_duration_ms / 1000
                             # logger.info(
@@ -1123,6 +1162,8 @@ class MaisakaReasoningEngine:
                     self._turn_passive_replyer = None
                     self._runtime._chat_loop_service.passive_replyer_override = None
                     self._active_logical_turn_id = None
+                    self._turn_plugin_reply_reference = ""
+                    self._turn_tool_fact_notes = []
                     if self._runtime._agent_state == self._runtime._STATE_RUNNING:
                         self._runtime._enter_stop_state()
                     if self._runtime._running:
@@ -2243,6 +2284,9 @@ class MaisakaReasoningEngine:
                     raw_history_content,
                     latest_thought,
                 )
+            if result.success:
+                fact_text = condensed_content if condensed_content is not None else raw_history_content
+                self._record_turn_tool_fact(invocation.tool_name, fact_text)
             self._append_tool_execution_result(
                 tool_call,
                 result,

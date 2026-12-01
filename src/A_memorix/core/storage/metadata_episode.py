@@ -223,6 +223,7 @@ class MetadataEpisodeMixin:
         max_retry: int = 3,
         lease_seconds: float = 1800.0,
         max_wait_seconds: float = 60.0,
+        min_debounce_seconds: float = 0.0,
         now: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """领取到期的来源任务，并返回本次租约和目标版本。"""
@@ -239,6 +240,7 @@ class MetadataEpisodeMixin:
         now_ts = float(datetime.now().timestamp() if now is None else now)
         lease_until = now_ts + max(1.0, float(lease_seconds))
         max_wait_cutoff = now_ts - max(0.0, float(max_wait_seconds))
+        min_debounce_cutoff = now_ts - max(0.0, float(min_debounce_seconds))
         claims: List[Dict[str, Any]] = []
         source_filter_sql = ""
         source_filter_params: List[Any] = []
@@ -271,7 +273,10 @@ class MetadataEpisodeMixin:
                      OR next_attempt_at <= ?
                   )
                   AND (
-                        COALESCE(ready_at, requested_at) <= ?
+                        (
+                            COALESCE(ready_at, requested_at) <= ?
+                         AND COALESCE(requested_at, 0) <= ?
+                        )
                      OR COALESCE(first_requested_at, requested_at) <= ?
                   )
                   {source_filter_sql}
@@ -286,6 +291,7 @@ class MetadataEpisodeMixin:
                     generation_token,
                     now_ts,
                     now_ts,
+                    min_debounce_cutoff,
                     max_wait_cutoff,
                     *source_filter_params,
                     safe_limit,

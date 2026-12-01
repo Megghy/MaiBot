@@ -1,12 +1,14 @@
+from pathlib import Path
 from types import SimpleNamespace
 from typing import List
 import json
 
 import pytest
 
+from src.A_memorix.core.storage.metadata_store import MetadataStore
 from src.A_memorix.core.utils import person_profile_service as profile_service_module
 from src.A_memorix.core.utils.person_profile_service import PROFILE_CLASSIFICATION_REQUEST_TYPE, PersonProfileService
-from src.A_memorix.core.utils.profile_text import parse_profile_sections
+from src.A_memorix.core.utils.profile_text import build_structured_profile_text, parse_profile_sections
 
 
 class FakeMetadataStore:
@@ -505,6 +507,7 @@ async def test_model_derived_person_fact_is_confined_to_uncertain_projection() -
 @pytest.mark.asyncio
 async def test_model_classification_can_write_stable_profile() -> None:
     metadata_store = FakeMetadataStore()
+    metadata_store.search_paragraphs_by_content = lambda query: []
     metadata_store.fact_claims = []
     service = PersonProfileService(metadata_store=metadata_store, retriever=FakeRetriever())
     service.get_person_aliases = lambda person_id: (["测试用户"], "测试用户", [])
@@ -527,3 +530,257 @@ async def test_model_classification_can_write_stable_profile() -> None:
 
     assert "旧金山" in "\n".join(sections["稳定了解"])
     assert "旧金山" not in "\n".join(sections["不确定信息"])
+
+
+@pytest.mark.asyncio
+async def test_transient_relation_edges_and_llm_empty_buckets_do_not_pollute_relationship_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata_store = FakeMetadataStore()
+    metadata_store.search_paragraphs_by_content = lambda query: []
+    metadata_store.fact_claims = []
+    metadata_store.get_relations = lambda **kwargs: (
+        [
+            {
+                "hash": "rel-action",
+                "subject": "测试用户",
+                "predicate": "向群友分享",
+                "object": "游戏截图",
+                "confidence": 1.0,
+                "metadata": {"person_id": "person-1"},
+            },
+            {
+                "hash": "rel-real",
+                "subject": "测试用户",
+                "predicate": "是开发者",
+                "object": "麦麦",
+                "confidence": 1.0,
+                "metadata": {"person_id": "person-1"},
+            },
+        ]
+        if kwargs.get("subject") == "测试用户"
+        else []
+    )
+    service = PersonProfileService(metadata_store=metadata_store, retriever=None)
+    service.get_person_aliases = lambda person_id: (["测试用户"], "测试用户", [])
+
+    # 1. 规则兜底不得将动作边塞进关系设定
+    service._resolve_profile_classification_model = lambda: None
+    rule_payload = await service.query_person_profile(person_id="person-1", top_k=6, force_refresh=True)
+    rule_sections = parse_profile_sections(rule_payload["profile_text"])
+    assert "游戏截图" not in "\n".join(rule_sections["关系设定"])
+    assert "游戏截图" in "\n".join(rule_sections["近期互动"])
+    assert "麦麦" in "\n".join(rule_sections["关系设定"])
+
+    # 2. LLM 主动返回 [] 清空噪音分桶时，不得回退填入规则结果
+    service._resolve_profile_classification_model = lambda: SimpleNamespace(
+        task_name="memory",
+        selected_model_name=None,
+        task_config=SimpleNamespace(model_list=["test-model"]),
+    )
+
+    async def fake_generate(model, request_type, prompt, **kwargs):
+        del model, request_type, prompt, kwargs
+        return SimpleNamespace(
+            success=True,
+            completion=SimpleNamespace(
+                response=json.dumps(
+                    {
+                        "identity_settings": [],
+                        "relationship_settings": [],
+                        "stable_facts": [],
+                        "interaction_preferences": [],
+                        "recent_interactions": ["测试用户分享过游戏截图。"],
+                        "uncertain_notes": [],
+                    },
+                    ensure_ascii=False,
+                )
+            ),
+        )
+
+    monkeypatch.setattr(profile_service_module, "generate_with_resolved_model", fake_generate)
+    llm_buckets = await service._classify_profile_evidence(
+        person_id="person-1",
+        primary_name="测试用户",
+        aliases=["测试用户"],
+        relation_edges=metadata_store.get_relations(subject="测试用户"),
+        vector_evidence=[],
+        memory_traits=[],
+    )
+    assert llm_buckets["relationship_settings"] == []
+    assert llm_buckets["recent_interactions"] == ["测试用户分享过游戏截图。"]
+
+
+def test_person_profile_deduplicates_variants_and_cross_section_overlap():
+    service = PersonProfileService(metadata_store=FakeMetadataStore(), retriever=None)
+    merged = service._merge_fact_claim_buckets(
+        {
+            "identity_settings": ["yhggeM是麦麦的开发者。"],
+            "relationship_settings": [],
+            "stable_facts": [
+                "YangZH是在职人士，需要上班。",
+                "Maniac.玩《三角洲行动》。",
+                "酱油简正在玩《魔兽世界》。",
+                "一号客服玩《火影忍者》手游。",
+                "玩《魔兽世界》（山口山），所在服务器为月光林地。",
+            ],
+            "interaction_preferences": [],
+            "recent_interactions": ["一号客服在玩《火影忍者》手游。"],
+            "uncertain_notes": [],
+        },
+        [
+            {
+                "claim_id": "c-dev",
+                "value_text": "yhggeM是麦麦的开发者",
+                "profile_section": "relationship_settings",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-work",
+                "value_text": "YangZH是在职人士，需要上班",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-delta",
+                "value_text": "Maniac.玩三角洲行动（全面战场/烽火地带）",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-wow",
+                "value_text": "酱油简玩《魔兽世界》（山口山）",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-target",
+                "value_text": "目标人物玩《火影忍者》手游",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-alias-play",
+                "value_text": "POP-M80玩《火影忍者》手游",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+            {
+                "claim_id": "c-server",
+                "value_text": "郁郁寡欢寒冰王八玩《魔兽世界》（山口山），所在服务器为月光林地",
+                "profile_section": "stable_facts",
+                "authority": "direct_user",
+                "status": "active",
+            },
+        ],
+        primary_name="一号客服",
+        aliases=["一号客服", "POP-M80", "郁郁寡欢寒冰王八", "yhggeM", "YangZH", "Maniac.", "酱油简"],
+    )
+    assert merged["relationship_settings"] == ["yhggeM是麦麦的开发者"]
+    assert merged["identity_settings"] == []
+    assert merged["stable_facts"] == [
+        "YangZH是在职人士，需要上班",
+        "Maniac.玩三角洲行动（全面战场/烽火地带）",
+        "酱油简玩《魔兽世界》（山口山）",
+        "一号客服玩《火影忍者》手游",
+        "郁郁寡欢寒冰王八玩《魔兽世界》（山口山），所在服务器为月光林地",
+    ]
+    assert merged["recent_interactions"] == []
+
+    rendered = build_structured_profile_text(
+        person_id="p-dedup",
+        primary_name="一号客服",
+        aliases=["一号客服"],
+        identity_settings=["一号客服是群友。", "一号客服是群友"],
+        relationship_settings=["一号客服与麦麦关系不错。", "一号客服是群友。"],
+        stable_facts=merged["stable_facts"],
+    )
+    sections = parse_profile_sections(rendered)
+    assert [line for line in sections["身份设定"] if line.strip()] == ["- 一号客服是群友。"]
+    assert [line for line in sections["关系设定"] if line.strip()] == ["- 一号客服与麦麦关系不错。"]
+
+
+@pytest.mark.asyncio
+async def test_query_person_profile_excludes_claim_supporting_paragraphs_from_llm_classification(
+    tmp_path: Path,
+    monkeypatch,
+):
+    store = MetadataStore(data_dir=tmp_path)
+    store.connect()
+    try:
+        claimed_hash = store.add_paragraph(
+            "YangZH是在职人士，需要上班",
+            source="person_fact:group:u1",
+            metadata={"source_type": "person_fact", "person_id": "person-db"},
+        )
+        summary_hash = store.add_paragraph(
+            "YangZH最近在群里讨论休假安排",
+            source="chat_summary:group:1",
+            metadata={"source_type": "chat_summary", "person_ids": ["person-db"]},
+        )
+        store.upsert_fact_claim(
+            scope_type="person",
+            scope_id="person-db",
+            fact_key="occupation_status",
+            value_text="YangZH是在职人士，需要上班",
+            profile_section="stable_facts",
+            authority="direct_user",
+            evidence_type="paragraph",
+            evidence_id=claimed_hash,
+        )
+
+        service = PersonProfileService(metadata_store=store, retriever=None)
+        service.get_person_aliases = lambda person_id: (["YangZH"], "YangZH", [])
+        service._resolve_profile_classification_model = lambda: SimpleNamespace(
+            task_name="memory",
+            selected_model_name=None,
+            task_config=SimpleNamespace(model_list=["test-model"]),
+        )
+        captured_prompts: list[str] = []
+
+        async def fake_generate(model, request_type, prompt, **kwargs):
+            del model, request_type, kwargs
+            captured_prompts.append(prompt)
+            return SimpleNamespace(
+                success=True,
+                completion=SimpleNamespace(
+                    response=json.dumps(
+                        {
+                            "identity_settings": [],
+                            "relationship_settings": [],
+                            "stable_facts": [],
+                            "interaction_preferences": [],
+                            "recent_interactions": ["YangZH最近在群里讨论休假安排。"],
+                            "uncertain_notes": [],
+                        },
+                        ensure_ascii=False,
+                    )
+                ),
+            )
+
+        monkeypatch.setattr(profile_service_module, "generate_with_resolved_model", fake_generate)
+        payload = await service.query_person_profile(person_id="person-db", top_k=6, force_refresh=True)
+
+        assert len(captured_prompts) == 1
+        prompt_head, evidence_block = captured_prompts[0].split("证据列表：", 1)
+        assert "已入库账本事实" in prompt_head
+        assert "YangZH是在职人士，需要上班" in prompt_head
+        assert "YangZH最近在群里讨论休假安排" in evidence_block
+        # 已由 claim 绑定的 person_fact 段落不重复进入 LLM 候选证据
+        assert "YangZH是在职人士，需要上班" not in evidence_block
+        # snapshot provenance 仍保留全部关联证据哈希
+        assert claimed_hash in payload["evidence_ids"]
+        assert summary_hash in payload["evidence_ids"]
+
+        sections = parse_profile_sections(payload["profile_text"])
+        assert [line for line in sections["稳定了解"] if line.strip()] == ["- YangZH是在职人士，需要上班"]
+        assert [line for line in sections["近期互动"] if line.strip()] == ["- YangZH最近在群里讨论休假安排。"]
+    finally:
+        store.close()
+

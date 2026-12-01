@@ -983,6 +983,29 @@ class MetadataFactMixin:
         )
         return [self._fact_claim_row(row) or {} for row in cursor.fetchall()]
 
+    def get_claim_supporting_paragraph_hashes(self, claim_ids: Sequence[str]) -> set[str]:
+        """返回已绑定到指定事实 claim 的段落证据哈希集合。"""
+
+        tokens = [str(cid or "").strip() for cid in (claim_ids or []) if str(cid or "").strip()]
+        if not tokens:
+            return set()
+        placeholders = ",".join("?" for _ in tokens)
+        cursor = self._conn.cursor()
+        cursor.execute(
+            f"""
+            SELECT DISTINCT evidence_id
+            FROM fact_evidence
+            WHERE evidence_type = 'paragraph'
+              AND claim_id IN ({placeholders})
+            """,
+            tokens,
+        )
+        return {
+            str(row["evidence_id"] or "").strip()
+            for row in cursor.fetchall()
+            if str(row["evidence_id"] or "").strip()
+        }
+
     def count_uncertain_person_fact_claims(self, person_id: str) -> int:
         """统计人物有效的未确认事实，避免为计数加载全部记录。"""
 
@@ -1501,3 +1524,58 @@ class MetadataFactMixin:
             payload["created_at"] = float(payload.get("created_at", 0.0) or 0.0)
             rows.append(payload)
         return rows
+
+    def retire_expired_fact_claims(
+        self,
+        *,
+        now: Optional[float] = None,
+        limit: int = 1000,
+    ) -> Dict[str, Any]:
+        """将已到期的时效性事实标记为 superseded，并使受影响的人物画像缓存失效。"""
+
+        current = float(datetime.now().timestamp() if now is None else now)
+        claim_ids: List[str] = []
+        person_ids: set[str] = set()
+        with self.transaction(immediate=True) as connection:
+            cursor = connection.cursor()
+            cursor.execute(
+                """
+                SELECT claim_id, scope_type, scope_id
+                FROM fact_claims
+                WHERE status = 'active'
+                  AND valid_to IS NOT NULL
+                  AND valid_to <= ?
+                ORDER BY valid_to ASC, claim_id ASC
+                LIMIT ?
+                """,
+                (current, max(1, int(limit))),
+            )
+            due_rows = cursor.fetchall()
+            for row in due_rows:
+                claim_id = str(row["claim_id"])
+                cursor.execute(
+                    """
+                    UPDATE fact_claims
+                    SET status = 'superseded', updated_at = ?
+                    WHERE claim_id = ? AND status = 'active'
+                    """,
+                    (current, claim_id),
+                )
+                if int(cursor.rowcount or 0) <= 0:
+                    continue
+                claim_ids.append(claim_id)
+                if str(row["scope_type"]) == "person" and str(row["scope_id"]):
+                    person_ids.add(str(row["scope_id"]))
+                self._append_fact_transition(
+                    cursor,
+                    old_claim_id=claim_id,
+                    new_claim_id=None,
+                    transition_type="expired",
+                    reason="temporal_ttl_expired",
+                    evidence_type="",
+                    evidence_id="",
+                    created_at=current,
+                )
+            for person_id in sorted(person_ids):
+                cursor.execute("UPDATE person_profile_snapshots SET expires_at=0 WHERE person_id=?", (person_id,))
+        return {"retired_count": len(claim_ids), "claim_ids": claim_ids}

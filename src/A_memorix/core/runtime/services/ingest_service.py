@@ -602,6 +602,7 @@ class MemoryIngestService(KernelServiceBase):
         max_retry: int = 3,
         lease_seconds: float = 1800.0,
         max_wait_seconds: float = 60.0,
+        min_debounce_seconds: float = 0.0,
     ) -> Dict[str, Any]:
         """按来源领取物化任务，并以revision CAS发布完整Episode快照。"""
         safe_max_retry = int(max_retry)
@@ -642,6 +643,7 @@ class MemoryIngestService(KernelServiceBase):
                 max_retry=safe_max_retry,
                 lease_seconds=max(1.0, float(lease_seconds)),
                 max_wait_seconds=max(0.0, float(max_wait_seconds)),
+                min_debounce_seconds=max(0.0, float(min_debounce_seconds)),
             )
             if not claims:
                 break

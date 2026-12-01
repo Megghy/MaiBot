@@ -130,10 +130,9 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
         },
         "reply_reference": {
             "type": "string",
-            "minLength": 1,
             "description": (
-                "提供本次回复的上下文关键信息与回复方向，"
-                "包括当前聊天状态、人物关系、事实信息、回忆信息；不是回复正文。"
+                "可选，仅补充你通过工具核查到的客观背景或事实要点（如搜索结论、回忆或早先聊天原文要点）；"
+                "若当前上下文已足够，直接留空。严禁填写语气要求、话术建议或回复内容指导。"
             ),
         },
         "reply_style": {
@@ -230,7 +229,7 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
         parameters_schema={
             "type": "object",
             "properties": properties,
-            "required": ["msg_id", "reply_reference"],
+            "required": ["msg_id"],
         },
         provider_name="maisaka_builtin",
         provider_type="builtin",
@@ -349,6 +348,54 @@ def _find_recent_reply_to_target(
     return ""
 
 
+_MAX_TOOL_FACTS_BLOCK_CHARS = 3200
+
+
+def _build_tool_facts_block(fact_notes: list[str], extra_fact: str = "") -> str:
+    """将本轮工具查证结果整理为纯客观参考资料块。"""
+
+    sections = [note.strip() for note in fact_notes if isinstance(note, str) and note.strip()]
+    normalized_extra = extra_fact.strip()
+    if normalized_extra and not any(normalized_extra in section for section in sections):
+        sections.append(f"[补充背景]\n{normalized_extra}")
+    if not sections:
+        return ""
+    joined = "\n\n".join(sections)
+    if len(joined) > _MAX_TOOL_FACTS_BLOCK_CHARS:
+        joined = joined[:_MAX_TOOL_FACTS_BLOCK_CHARS].rstrip() + "\n...(其余查证内容已截断)"
+    return (
+        "以下是本轮通过工具查证到的客观参考资料（仅供需要时参考其中的事实，禁止生硬照搬或当作回复模板；"
+        "具体怎么说、用什么语气由你自己决定）：\n"
+        f"{joined}"
+    )
+
+
+def _merge_planner_turn_context(
+    reply_tool_args: dict[str, Any],
+    *,
+    planner_reference: str,
+    plugin_reply_reference: str,
+    tool_fact_notes: list[str],
+) -> dict[str, Any]:
+    """保真前置插件语气方向，并将本轮工具查证到的客观事实透传给回复器。"""
+
+    updated = dict(reply_tool_args)
+    normalized_planner_ref = planner_reference.strip()
+    normalized_plugin_ref = plugin_reply_reference.strip()
+    if normalized_plugin_ref:
+        updated["reply_reference"] = normalized_plugin_ref
+        extra_fact = normalized_planner_ref if normalized_planner_ref != normalized_plugin_ref else ""
+    else:
+        updated["reply_reference"] = normalized_planner_ref
+        extra_fact = ""
+
+    if not str(updated.get("_tool_facts_block") or "").strip():
+        facts_block = _build_tool_facts_block(tool_fact_notes, extra_fact=extra_fact)
+        if facts_block:
+            updated["_tool_facts_block"] = facts_block
+    return updated
+
+
 def _with_duplicate_target_reply_reminder(
     reply_tool_args: dict[str, Any],
     previous_reply: str,
@@ -403,13 +450,13 @@ async def execute_reply(
     invocation_arguments = deepcopy(arguments)
     if type(invocation_arguments.get("attach_emoji")) is int and invocation_arguments["attach_emoji"] == 0:
         invocation_arguments.pop("attach_emoji")
-    reply_reference = invocation_arguments.get("reply_reference")
-    if not isinstance(reply_reference, str) or not reply_reference.strip():
+    raw_reply_reference = invocation_arguments.get("reply_reference")
+    if raw_reply_reference is not None and not isinstance(raw_reply_reference, str):
         return tool_ctx.build_failure_result(
             "reply",
-            "reply 工具必须提供非空字符串 `reply_reference`，请填写本次回复的上下文关键信息与回复方向后重新调用。",
+            "reply 工具的 `reply_reference` 参数必须为字符串。",
         )
-    invocation_arguments["reply_reference"] = reply_reference.strip()
+    invocation_arguments["reply_reference"] = (raw_reply_reference or "").strip()
     target_message_id = str(invocation_arguments.get("msg_id") or "").strip()
     if invocation_arguments.get("attach_at") and not config_module.global_config.chat.enable_reply_at:
         return tool_ctx.build_failure_result("reply", "回复时 @ 用户已关闭，不能使用 attach_at。")
@@ -424,6 +471,13 @@ async def execute_reply(
     }
     if not _use_expression_intent():
         reply_tool_args.pop("expression_intent", None)
+    engine = getattr(tool_ctx, "engine", None)
+    reply_tool_args = _merge_planner_turn_context(
+        reply_tool_args,
+        planner_reference=invocation_arguments["reply_reference"],
+        plugin_reply_reference=str(getattr(engine, "_turn_plugin_reply_reference", "") or ""),
+        tool_fact_notes=list(getattr(engine, "_turn_tool_fact_notes", ()) or ()),
+    )
 
     if not target_message_id:
         return tool_ctx.build_failure_result(
