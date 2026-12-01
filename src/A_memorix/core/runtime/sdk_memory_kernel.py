@@ -987,6 +987,7 @@ class SDKMemoryKernel(KernelCompatibilityMixin):
         max_retry: int = 3,
         lease_seconds: float = 1800.0,
         max_wait_seconds: float = 60.0,
+        min_debounce_seconds: float = 0.0,
     ) -> Dict[str, Any]:
         service = self._ingest_service
         return await type(service).process_episode_source_rebuild_batch(
@@ -996,6 +997,7 @@ class SDKMemoryKernel(KernelCompatibilityMixin):
             max_retry=max_retry,
             lease_seconds=lease_seconds,
             max_wait_seconds=max_wait_seconds,
+            min_debounce_seconds=min_debounce_seconds,
         )
 
     async def search_memory(self, request: KernelSearchRequest) -> Dict[str, Any]:
