@@ -29,17 +29,15 @@ _SOURCE_CHAT_SUMMARY_PREFIX = "chat_summary:"
 _SOURCE_PERSON_FACT_PREFIX = "person_fact:"
 
 _SELF_HISTORY_LOOKBACK_SECONDS = 7 * 86400
-_SELF_HISTORY_RECENT_FALLBACK_SECONDS = 36 * 3600
 _SELF_HISTORY_FETCH_LIMIT = 2500
-_SELF_HISTORY_MAX_RELEVANT = 5
-_SELF_HISTORY_MAX_RECENT = 2
-_SELF_HISTORY_MIN_SCORE = 3.5
+_SELF_HISTORY_MAX_RELEVANT = 3
+_SELF_HISTORY_MIN_SCORE = 9.0
 
 _BRACKET_MEDIA_RE = re.compile(r"\[(?:图片|表情包?|动画表情|回复了|引用|视频|语音|文件)[^\]]*(?:\]|$)")
 _SIMPLE_BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
 _MENTION_RE = re.compile(r"@\S+")
 _HISTORICAL_NOISE_RE = re.compile(
-    r"不对[，,]直接说|属于是|了这是|是吧[？?]?$|了吧[？?]?$|是不是直接|这是直接.{1,12}了$|真是.{1,8}了$|罢了$|[A-Za-z]{4,}\s+[A-Za-z]{4,}"
+    r"不对[，,]直接说|属于是|了这是|是吧[？?]?$|了吧[？?]?$|是不是直接|这是直接.{1,12}了$|真是.{1,8}了$|罢了$|打个样|交版权费|[A-Za-z]{4,}\s+[A-Za-z]{4,}"
 )
 _NON_WORD_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
 _ASCII_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
@@ -937,19 +935,7 @@ class HeuristicMemoryInjector:
                 if len(selected) >= _SELF_HISTORY_MAX_RELEVANT:
                     break
 
-        recent_added = 0
-        for ex in reversed(exchanges):
-            if recent_added >= _SELF_HISTORY_MAX_RECENT or len(selected) >= (_SELF_HISTORY_MAX_RELEVANT + 1):
-                break
-            if ex.timestamp > 0 and (now - ex.timestamp) > _SELF_HISTORY_RECENT_FALLBACK_SECONDS:
-                continue
-            norm_bot = ex.bot_text.strip()
-            if norm_bot in seen_bot_texts:
-                continue
-            seen_bot_texts.add(norm_bot)
-            selected.append(ex)
-            recent_added += 1
-
+        # 仅召回与当前焦点强相关的跨窗口历史，不再无条件兜底塞入近期无关发言，避免 Few-Shot 风格/口癖自传染。
         return selected
 
 

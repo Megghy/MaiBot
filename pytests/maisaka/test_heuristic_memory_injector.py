@@ -155,3 +155,51 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
     assert "再吃两顿是不是直接胖十斤了" not in result
     assert "[11-10 周一 " in result
     assert "[11-11 周二 " in result
+
+
+def test_select_self_reply_exchanges_skips_unrelated_recent_and_filters_cliches() -> None:
+    injector = hi_module.HeuristicMemoryInjector()
+    now = 1762914726.0
+    exchanges = [
+        hi_module._SelfReplyExchange(
+            time_label="12-08 周二 11:56",
+            timestamp=now - 3600.0,
+            prompt_uid="u1",
+            prompt_nick="奶龙",
+            prompt_text="这图好抽象",
+            prompt_directed=False,
+            bot_text="流萤当蚊香点了",
+        ),
+        hi_module._SelfReplyExchange(
+            time_label="12-08 周二 15:39",
+            timestamp=now - 120.0,
+            prompt_uid="u2",
+            prompt_nick="热狗",
+            prompt_text="你劳累吗",
+            prompt_directed=True,
+            bot_text="我连退休都没有",
+        ),
+    ]
+
+    # 无关日常话题不再触发无条件近期兜底注入
+    assert (
+        injector._select_self_reply_exchanges(
+            exchanges=exchanges,
+            focus_query="谁先贯彻落实一下",
+            now=now,
+        )
+        == []
+    )
+    # 单个泛词巧合不越过高相关门槛
+    assert (
+        injector._select_self_reply_exchanges(
+            exchanges=exchanges,
+            focus_query="有点抽象",
+            now=now,
+        )
+        == []
+    )
+    # 历史噪声过滤覆盖常见自带套话
+    assert hi_module._HISTORICAL_NOISE_RE.search("谁提议谁先给大伙打个样")
+    assert hi_module._HISTORICAL_NOISE_RE.search("偷我台词记得交版权费")
+
