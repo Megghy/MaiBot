@@ -223,8 +223,21 @@ async def build_person_profile_injection_messages(
     *,
     anchor_message: SessionMessage,
     pending_messages: Sequence[SessionMessage] | None = None,
+    session_id: str = "",
 ) -> list[str]:
     """构造注入 planner 的一次性人物画像内部参考消息。"""
+
+    if getattr(getattr(global_config, "chat_memory", None), "enabled", False):
+        from src.maisaka.memory.chat_memory import chat_memory_service
+
+        resolved_session_id = str(session_id or getattr(anchor_message, "session_id", "") or "").strip()
+        if not resolved_session_id:
+            return []
+        return await chat_memory_service.build_baseline_injection(
+            session_id=resolved_session_id,
+            anchor_message=anchor_message,
+            source_messages=pending_messages,
+        )
 
     integration_config = global_config.a_memorix.integration
     if not integration_config.enable_person_profile_injection:

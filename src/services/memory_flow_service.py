@@ -30,6 +30,25 @@ from .person_fact_reverification import reclassify_historical_person_facts
 logger = get_logger("memory_flow_service")
 
 
+def _is_a_memorix_plugin_enabled() -> bool:
+    a_memorix = getattr(global_config, "a_memorix", None)
+    plugin = getattr(a_memorix, "plugin", None)
+    if plugin is None:
+        return True
+    return bool(getattr(plugin, "enabled", True))
+
+
+def _is_chat_memory_enabled() -> bool:
+    chat_memory = getattr(global_config, "chat_memory", None)
+    return bool(getattr(chat_memory, "enabled", False))
+
+
+def _is_a_memorix_writeback_allowed() -> bool:
+    if _is_chat_memory_enabled() and not _is_a_memorix_plugin_enabled():
+        return False
+    return True
+
+
 _VALID_PERSON_FACT_SECTIONS = frozenset(
     {"identity_settings", "relationship_settings", "interaction_preferences", "stable_facts"}
 )
@@ -56,6 +75,8 @@ class PersonFactWritebackService:
         self._extractor: Any | None = None
 
     async def start(self) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         if self._worker_task is not None and not self._worker_task.done():
             return
         self._stopping = False
@@ -91,7 +112,7 @@ class PersonFactWritebackService:
         await asyncio.sleep(5)
         while not self._stopping:
             try:
-                if not global_config.a_memorix.integration.person_fact_writeback_enabled:
+                if not _is_a_memorix_writeback_allowed() or not global_config.a_memorix.integration.person_fact_writeback_enabled:
                     await asyncio.sleep(30)
                     continue
                 if not (a_memorix_host_service.get_runtime_data_dir() / "metadata" / "metadata.db").exists():
@@ -126,10 +147,14 @@ class PersonFactWritebackService:
                 await asyncio.sleep(60)
 
     async def enqueue(self, message: Any) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         if not bool(global_config.a_memorix.integration.person_fact_writeback_enabled):
             return
         if self._stopping:
             return
+        if self._worker_task is None or self._worker_task.done():
+            await self.start()
         try:
             self._queue.put_nowait(message)
         except asyncio.QueueFull:
@@ -149,6 +174,8 @@ class PersonFactWritebackService:
             raise
 
     async def _handle_message(self, message: Any) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         reply_text = str(getattr(message, "processed_plain_text", "") or "").strip()
         if not reply_text:
             return
@@ -590,6 +617,8 @@ class ChatSummaryWritebackService:
         self._states: dict[str, ChatSummaryWritebackState] = {}
 
     async def start(self) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         if self._worker_task is not None and not self._worker_task.done():
             return
         self._stopping = False
@@ -610,10 +639,14 @@ class ChatSummaryWritebackService:
             logger.warning(f"关闭聊天摘要写回 worker 失败: {exc}")
 
     async def enqueue(self, message: Any) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         if not bool(global_config.a_memorix.integration.chat_summary_writeback_enabled):
             return
         if self._stopping:
             return
+        if self._worker_task is None or self._worker_task.done():
+            await self.start()
         try:
             self._queue.put_nowait(message)
         except asyncio.QueueFull:
@@ -633,6 +666,8 @@ class ChatSummaryWritebackService:
             raise
 
     async def _handle_message(self, message: Any) -> None:
+        if not _is_a_memorix_writeback_allowed():
+            return
         session_id = self._resolve_session_id(message)
         if not session_id:
             return
@@ -1106,20 +1141,30 @@ class MemoryAutomationService:
     async def on_incoming_message(self, message: Any) -> None:
         if not self._started:
             await self.start()
-        await self._run_message_tasks(
+        tasks: list[Awaitable[None]] = [
             self._observe_sender_identity(message),
             self.image_writeback.enqueue(message),
             self.chat_summary_writeback.enqueue(message),
-        )
+        ]
+        if _is_chat_memory_enabled():
+            from src.maisaka.memory.chat_memory import chat_memory_service
+
+            tasks.append(chat_memory_service.enqueue_message(message))
+        await self._run_message_tasks(*tasks)
 
     async def on_message_sent(self, message: Any) -> None:
         if not self._started:
             await self.start()
-        await self._run_message_tasks(
+        tasks: list[Awaitable[None]] = [
             self._observe_sender_identity(message),
             self.fact_writeback.enqueue(message),
             self.chat_summary_writeback.enqueue(message),
-        )
+        ]
+        if _is_chat_memory_enabled():
+            from src.maisaka.memory.chat_memory import chat_memory_service
+
+            tasks.append(chat_memory_service.enqueue_message(message))
+        await self._run_message_tasks(*tasks)
 
     @staticmethod
     async def _run_message_tasks(*tasks: Awaitable[None]) -> None:

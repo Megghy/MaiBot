@@ -319,6 +319,7 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
         # 先停止记忆写入者，再等待内核持久化、关闭存储和释放 writer lock。
         # 必须早于 remaining_tasks 的粗粒度取消。
         from src.A_memorix.host_service import a_memorix_host_service
+        from src.maisaka.memory.chat_memory import chat_memory_service
         from src.services.memory_flow_service import memory_automation_service
         from src.emoji_system.emoji_manager import emoji_manager
         from src.mcp_module.service import get_mcp_service
@@ -328,6 +329,12 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
         success = (
             await _await_shutdown_step(
                 memory_automation_service.shutdown(), timeout=MEMORY_WRITER_TIMEOUT, step_name="停止记忆自动写入"
+            )
+            and success
+        )
+        success = (
+            await _await_shutdown_step(
+                chat_memory_service.shutdown(), timeout=MEMORY_WRITER_TIMEOUT, step_name="关闭 ChatMagicContext"
             )
             and success
         )

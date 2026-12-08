@@ -165,7 +165,8 @@ class HeuristicMemoryInjector:
         """构造给 Planner/Replyer 共享的一次性启发式记忆与跨窗口自身发言参考。"""
 
         config = global_config.a_memorix.integration
-        if not config.heuristic_memory_recall_enabled:
+        chat_memory_enabled = bool(getattr(getattr(global_config, "chat_memory", None), "enabled", False))
+        if not chat_memory_enabled and not config.heuristic_memory_recall_enabled:
             self.clear_session_reference(session_id)
             return ""
 
@@ -204,7 +205,17 @@ class HeuristicMemoryInjector:
             window_start_time=window_start_time,
         )
 
-        long_term_section = await self._resolve_long_term_section(context)
+        if chat_memory_enabled:
+            from src.maisaka.memory.chat_memory import chat_memory_service
+
+            long_term_section = await chat_memory_service.build_recall_injection(
+                session_id=session.session_id,
+                anchor_message=anchor_message,
+                source_messages=source_messages,
+                recent_messages=recent_messages,
+            )
+        else:
+            long_term_section = await self._resolve_long_term_section(context)
         self_history_section = self._build_self_reply_history_section(context)
 
         sections = [sec for sec in (long_term_section, self_history_section) if sec.strip()]

@@ -71,22 +71,35 @@ class BuiltinToolEntry:
         return tool_spec
 
 
+def _is_a_memorix_tool_allowed() -> bool:
+    chat_memory_enabled = bool(getattr(getattr(global_config, "chat_memory", None), "enabled", False))
+    a_memorix_enabled = bool(getattr(getattr(global_config.a_memorix, "plugin", None), "enabled", False))
+    if chat_memory_enabled and not a_memorix_enabled:
+        return False
+    return True
+
+
 def _get_query_memory_tool_spec() -> ToolSpec:
     """根据配置生成 query_memory 工具声明。"""
 
-    return get_query_memory_tool_spec(enabled=bool(global_config.a_memorix.integration.enable_memory_query_tool))
+    return get_query_memory_tool_spec(
+        enabled=_is_a_memorix_tool_allowed() and bool(global_config.a_memorix.integration.enable_memory_query_tool)
+    )
 
 
 def _get_query_person_profile_tool_spec() -> ToolSpec:
     """根据配置生成 query_person_profile 工具声明。"""
 
     return get_query_person_profile_tool_spec(
-        enabled=bool(global_config.a_memorix.integration.enable_person_profile_query_tool)
+        enabled=_is_a_memorix_tool_allowed()
+        and bool(global_config.a_memorix.integration.enable_person_profile_query_tool)
     )
 
 
 def _get_query_image_memory_tool_spec() -> ToolSpec:
-    return get_query_image_memory_tool_spec(enabled=bool(global_config.a_memorix.image_memory.enabled))
+    return get_query_image_memory_tool_spec(
+        enabled=_is_a_memorix_tool_allowed() and bool(global_config.a_memorix.image_memory.enabled)
+    )
 
 
 BUILTIN_TOOL_ENTRIES: List[BuiltinToolEntry] = [

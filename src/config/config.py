@@ -37,6 +37,7 @@ from .official_configs import (
     BotConfig,
     CapabilitiesConfig,
     ChatConfig,
+    ChatMemoryConfig,
     ChineseTypoConfig,
     DebugConfig,
     EmojiConfig,
@@ -141,6 +142,9 @@ class Config(ConfigBase):
 
     a_memorix: AMemorixConfig = Field(default_factory=AMemorixConfig)
     """A_Memorix 长期记忆子系统配置"""
+
+    chat_memory: ChatMemoryConfig = Field(default_factory=ChatMemoryConfig)
+    """轻量熟人群聊记忆引擎（ChatMagicContext）配置"""
 
     message_receive: MessageReceiveConfig = Field(default_factory=MessageReceiveConfig)
     """消息接收配置类"""

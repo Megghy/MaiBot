@@ -21,6 +21,8 @@ class ImageMemoryInjector:
         session_id: str,
         source_messages: Sequence[SessionMessage],
     ) -> str:
+        if not bool(getattr(getattr(global_config.a_memorix, "plugin", None), "enabled", True)):
+            return ""
         config = global_config.a_memorix.image_memory
         if not config.enabled:
             return ""

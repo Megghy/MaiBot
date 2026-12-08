@@ -6262,3 +6262,289 @@ class PluginRuntimeConfig(ConfigBase):
         },
     )
     """插件需要网页截图或渲染时使用的浏览器配置。"""
+
+
+class ChatMemoryRerankConfig(ConfigBase):
+    """ChatMagicContext 精排重打分配置。"""
+
+    enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "label": {"zh_CN": "启用精排 Rerank", "en_US": "Enable rerank"},
+            "x-widget": "switch",
+        },
+    )
+    """是否启用 DashScope 兼容 Rerank 接口过滤召回结果。"""
+
+    provider_name: str = Field(
+        default="Alibaba",
+        json_schema_extra={
+            "label": {"zh_CN": "复用服务商名称", "en_US": "Provider name"},
+            "x-widget": "input",
+        },
+    )
+    """留空 api_key 时优先从 model_config.api_providers 中按此名称读取密钥；找不到时回退匹配 dashscope 端点。"""
+
+    endpoint: str = Field(
+        default="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+        json_schema_extra={
+            "label": {"zh_CN": "Rerank 接口地址", "en_US": "Rerank endpoint"},
+            "x-widget": "input",
+        },
+    )
+    """兼容 DashScope/OpenAI 风格的 reranks 完整 URL。"""
+
+    model: str = Field(
+        default="qwen3.7-text-rerank",
+        json_schema_extra={
+            "label": {"zh_CN": "Rerank 模型名", "en_US": "Rerank model"},
+            "x-widget": "input",
+        },
+    )
+    """精排模型标识。"""
+
+    api_key: str = Field(
+        default="",
+        repr=False,
+        json_schema_extra={
+            "label": {"zh_CN": "独立 API Key", "en_US": "API key"},
+            "x-widget": "input",
+        },
+    )
+    """可选独立 API Key；留空时自动复用 provider_name 对应服务商的 api_key。"""
+
+    timeout_seconds: float = Field(
+        default=8.0,
+        ge=1.0,
+        le=30.0,
+        json_schema_extra={
+            "label": {"zh_CN": "请求超时秒数", "en_US": "Timeout seconds"},
+            "x-widget": "number",
+        },
+    )
+    """单次 Rerank 请求超时时间（秒）。"""
+
+    threshold: float = Field(
+        default=0.63,
+        ge=0.0,
+        le=1.0,
+        json_schema_extra={
+            "label": {"zh_CN": "相关性阈值", "en_US": "Relevance threshold"},
+            "x-widget": "number",
+        },
+    )
+    """低于此相关性分数的候选记忆不会注入回复上下文。"""
+
+    candidate_limit: int = Field(
+        default=14,
+        ge=4,
+        le=40,
+        json_schema_extra={
+            "label": {"zh_CN": "送入精排候选数", "en_US": "Candidate limit"},
+            "x-widget": "number",
+        },
+    )
+    """Hybrid RRF 初筛后送入 Rerank 的候选条目上限。"""
+
+
+class ChatMemoryConfig(ConfigBase):
+    """轻量熟人群聊记忆引擎（ChatMagicContext）配置。"""
+
+    __ui_label__ = "群聊记忆引擎"
+    __ui_order__ = 51
+
+    enabled: bool = Field(
+        default=False,
+        json_schema_extra={
+            "label": {"zh_CN": "启用 ChatMagicContext", "en_US": "Enable ChatMagicContext"},
+            "x-widget": "switch",
+        },
+    )
+    """开启后接管熟人基线画像、近期情景脉络与按需梗点召回（建议同时关闭 a_memorix.plugin.enabled）。"""
+
+    db_path: str = Field(
+        default="data/chat_memory.db",
+        json_schema_extra={
+            "label": {"zh_CN": "SQLite 数据库路径", "en_US": "SQLite DB path"},
+            "x-widget": "input",
+        },
+    )
+    """独立单文件 SQLite 路径（相对实例根目录或绝对路径）。"""
+
+    historian_task_name: str = Field(
+        default="memory",
+        json_schema_extra={
+            "label": {"zh_CN": "Historian 任务名", "en_US": "Historian task name"},
+            "x-widget": "input",
+        },
+    )
+    """异步情景摘要与候选提取使用的 model_task_config 任务名。"""
+
+    dreamer_task_name: str = Field(
+        default="memory",
+        json_schema_extra={
+            "label": {"zh_CN": "Dreamer 任务名", "en_US": "Dreamer task name"},
+            "x-widget": "input",
+        },
+    )
+    """增量合并晋升与群梗整理使用的 model_task_config 任务名。"""
+
+    embedding_task_name: str = Field(
+        default="embedding",
+        json_schema_extra={
+            "label": {"zh_CN": "向量化任务名", "en_US": "Embedding task name"},
+            "x-widget": "input",
+        },
+    )
+    """用于文本向量检索的 Embedding 任务名。"""
+
+    window_max_messages: int = Field(
+        default=45,
+        ge=10,
+        le=200,
+        json_schema_extra={
+            "label": {"zh_CN": "分段最大消息数", "en_US": "Max messages per window"},
+            "x-widget": "number",
+        },
+    )
+    """单个 Historian 聊天窗口攒满多少条消息后触发摘要。"""
+
+    window_min_messages: int = Field(
+        default=15,
+        ge=5,
+        le=100,
+        json_schema_extra={
+            "label": {"zh_CN": "静默刷出最小消息数", "en_US": "Min messages on idle flush"},
+            "x-widget": "number",
+        },
+    )
+    """会话空闲超过 window_idle_minutes 且消息数不少于该值时触发刷出。"""
+
+    window_idle_minutes: int = Field(
+        default=40,
+        ge=5,
+        le=720,
+        json_schema_extra={
+            "label": {"zh_CN": "静默刷出间隔（分钟）", "en_US": "Idle flush minutes"},
+            "x-widget": "number",
+        },
+    )
+    """连续无新消息超过该分钟数后将缓冲窗口切段提交 Historian。"""
+
+    dreamer_min_pending_candidates: int = Field(
+        default=20,
+        ge=1,
+        le=500,
+        json_schema_extra={
+            "label": {"zh_CN": "触发 Dreamer 最小候选数", "en_US": "Min pending candidates for Dreamer"},
+            "x-widget": "number",
+        },
+    )
+    """某会话累计多少条待处理候选后自动触发一次增量 Dreamer 整理。"""
+
+    dreamer_interval_hours: float = Field(
+        default=12.0,
+        ge=0.5,
+        le=168.0,
+        json_schema_extra={
+            "label": {"zh_CN": "Dreamer 兜底周期（小时）", "en_US": "Dreamer fallback interval hours"},
+            "x-widget": "number",
+        },
+    )
+    """只要有待处理候选且距上次 Dreamer 超过该时长，即触发一次定时整理。"""
+
+    max_core_per_person: int = Field(
+        default=4,
+        ge=1,
+        le=10,
+        json_schema_extra={
+            "label": {"zh_CN": "单人 CORE 上限", "en_US": "Max CORE items per person"},
+            "x-widget": "number",
+        },
+    )
+    """单人常驻核心硬背景条目上限。"""
+
+    max_banter_per_person: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        json_schema_extra={
+            "label": {"zh_CN": "单人 BANTER 上限", "en_US": "Max BANTER items per person"},
+            "x-widget": "number",
+        },
+    )
+    """单人活跃互怼/梗素材条目上限（超出后滚动归档保留在底库）。"""
+
+    max_group_lore: int = Field(
+        default=10,
+        ge=1,
+        le=30,
+        json_schema_extra={
+            "label": {"zh_CN": "单群活跃共梗上限", "en_US": "Max active group lore"},
+            "x-widget": "number",
+        },
+    )
+    """单个群聊的活跃群共梗条目上限。"""
+
+    max_baseline_profiles: int = Field(
+        default=5,
+        ge=1,
+        le=12,
+        json_schema_extra={
+            "label": {"zh_CN": "常驻注入人数上限", "en_US": "Max baseline profiles"},
+            "x-widget": "number",
+        },
+    )
+    """单轮回复最多常驻注入几位活跃群友的 CORE 骨架。"""
+
+    baseline_recent_compartments: int = Field(
+        default=4,
+        ge=0,
+        le=10,
+        json_schema_extra={
+            "label": {"zh_CN": "近期脉络段数", "en_US": "Recent baseline compartments"},
+            "x-widget": "number",
+        },
+    )
+    """常驻基线附带的近期情景段数量（最近 2 条用 p2，更早用 p4）。"""
+
+    max_recall_items: int = Field(
+        default=5,
+        ge=1,
+        le=12,
+        json_schema_extra={
+            "label": {"zh_CN": "按需召回最大条数", "en_US": "Max recalled items"},
+            "x-widget": "number",
+        },
+    )
+    """单轮按需 Sidekick 召回注入的最大条目数。"""
+
+    recall_cache_ttl_seconds: float = Field(
+        default=20.0,
+        ge=0.0,
+        le=300.0,
+        json_schema_extra={
+            "label": {"zh_CN": "召回缓存秒数", "en_US": "Recall cache TTL seconds"},
+            "x-widget": "number",
+        },
+    )
+    """同一会话相同焦点在缓存期内直接复用召回结果。"""
+
+    fallback_vector_threshold: float = Field(
+        default=0.58,
+        ge=0.0,
+        le=1.0,
+        json_schema_extra={
+            "label": {"zh_CN": "无 Rerank 降级向量阈值", "en_US": "Fallback vector threshold"},
+            "x-widget": "number",
+        },
+    )
+    """当 Rerank 关闭或不可用时的余弦相似度最低阈值。"""
+
+    rerank: ChatMemoryRerankConfig = Field(
+        default_factory=ChatMemoryRerankConfig,
+        json_schema_extra={
+            "label": {"zh_CN": "Rerank 精排", "en_US": "Rerank"},
+        },
+    )
+    """按需召回的精排模型与阈值设置。"""

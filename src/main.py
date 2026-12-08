@@ -194,6 +194,7 @@ class MainSystem:
 
         # 初始化聊天管理器
         from src.chat.message_receive.chat_manager import chat_manager
+        from src.maisaka.memory.chat_memory import chat_memory_service
         from src.services.memory_flow_service import memory_automation_service
 
         await chat_manager.initialize()
@@ -201,6 +202,8 @@ class MainSystem:
 
         logger.info(t("startup.chat_manager_initialized"))
         await memory_automation_service.start()
+        chat_memory_service.register_config_reload_callback()
+        await chat_memory_service.start()
 
         from src.agent.service import agent_service
         from src.computer.service import computer_service
@@ -325,12 +328,14 @@ async def main() -> None:
         from src.mcp_module.service import get_mcp_service
         from src.plugin_runtime.integration import get_plugin_runtime_manager
         from src.services.expression_vector_service import expression_vector_service
+        from src.maisaka.memory.chat_memory import chat_memory_service
         from src.services.memory_flow_service import memory_automation_service
 
         emoji_manager.shutdown()
         await image_manager.shutdown()
         await expression_vector_service.stop()
         await memory_automation_service.shutdown()
+        await chat_memory_service.shutdown()
         await a_memorix_host_service.stop()
         await get_plugin_runtime_manager().bridge_event("on_stop")
         await get_plugin_runtime_manager().stop()
