@@ -13,7 +13,6 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
-  UsersRound,
   X,
 } from 'lucide-react'
 import { parse as parseToml } from 'smol-toml'
@@ -63,7 +62,6 @@ import { fieldHooks } from '@/lib/field-hooks'
 import { getConfigSearchField, scrollToConfigSearchField } from '@/lib/config-search-navigation'
 import { RestartProvider, useRestart } from '@/lib/restart-context'
 import { cn } from '@/lib/utils'
-import { SharedGroupsSettings } from '@/routes/chat-management'
 
 import type { ConfigSchema } from '@/types/config-schema'
 import {
@@ -71,12 +69,7 @@ import {
   FocusGroupsHook,
   ChatPromptsHook,
   ChatTalkValueRulesHook,
-  ExpressionGroupsHook,
-  ExpressionLearningListHook,
-  LearningBlacklistHook,
   FocusWhitelistHook,
-  JargonGroupsHook,
-  JargonLearningListHook,
   KeywordRulesHook,
   HiddenFieldHook,
   MCPRootItemsHook,
@@ -87,11 +80,10 @@ import {
   useAutoSave,
 } from './bot/hooks'
 import { CommandPermissions } from './bot/CommandPermissions'
-import { GlobalLearningSettings } from './bot/GlobalLearningSettings'
 import { PersonalityProfiles } from './bot/PersonalityProfiles'
 
 type ConfigSectionData = Record<string, unknown>
-type BotSettingsMode = 'groups' | 'detail' | 'commands' | 'source'
+type BotSettingsMode = 'detail' | 'commands' | 'source'
 // ==================== 常量定义 ====================
 /** Toast 显示前的延迟时间 (毫秒) */
 const TOAST_DISPLAY_DELAY = 500
@@ -143,7 +135,7 @@ function BotConfigPageContent() {
   // Schema 状态（用于动态 tab 分组）
   const [configSchema, setConfigSchema] = useState<ConfigSchema | null>(null)
 
-  // 同页链接可定位配置栏目、共享组或命令管理；未保存的配置完成后再切换。
+  // 同页链接可定位配置栏目或命令管理；未保存的配置完成后再切换。
   useEffect(() => {
     if (lastRouteSearchRef.current === routeSearch) return
     const params = new URLSearchParams(routeSearch)
@@ -151,7 +143,7 @@ function BotConfigPageContent() {
     const tab = params.get('tab')
     if (hasUnsavedChanges || (tab && !configSchema)) return
     lastRouteSearchRef.current = routeSearch
-    if (mode === 'groups' || mode === 'commands') {
+    if (mode === 'commands') {
       setEditMode(mode)
     } else {
       setEditMode('detail')
@@ -361,12 +353,6 @@ function BotConfigPageContent() {
       ['chat.reply_timing.private_reply_pause_rules', PrivateReplyPauseRulesHook],
       ['experimental.focus_chat_whitelist', FocusWhitelistHook],
       ['experimental.focus_groups', FocusGroupsHook],
-      ['expression.expression_groups', ExpressionGroupsHook],
-      ['expression.learning_list', ExpressionLearningListHook],
-      ['expression.learning_blacklist', LearningBlacklistHook],
-      ['jargon.learning_blacklist', LearningBlacklistHook],
-      ['jargon.jargon_groups', JargonGroupsHook],
-      ['jargon.learning_list', JargonLearningListHook],
       ['keyword_reaction.keyword_rules', KeywordRulesHook],
       ['keyword_reaction.regex_rules', RegexRulesHook],
       ['mcp.client.roots.items', MCPRootItemsHook],
@@ -779,11 +765,6 @@ function BotConfigPageContent() {
                   </span>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void handleModeChange('groups')}>
-                  <UsersRound className="mr-2 h-4 w-4" />
-                  共享组设置
-                  {editMode === 'groups' && <Check className="ml-auto h-4 w-4" />}
-                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void handleModeChange('source')}>
                   <Code2 className="mr-2 h-4 w-4" />
                   源文件编辑
@@ -876,15 +857,6 @@ function BotConfigPageContent() {
               placeholder="TOML 配置内容"
             />
           </div>
-        )}
-
-        {editMode === 'groups' && (
-          <SharedGroupsSettings
-            onSectionSaved={(sectionName, value) => {
-              configRef.current = { ...configRef.current, [sectionName]: value }
-              setSectionValues((current) => ({ ...current, [sectionName]: value }))
-            }}
-          />
         )}
 
         {/* 详细设置模式（原可视化模式） */}
@@ -1196,15 +1168,7 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
       </div>
     ),
   }
-  const sectionTrailingContent = {
-    personality: (
-      <GlobalLearningSettings
-        values={sectionValues}
-        sections={(['expression', 'jargon'] as const).filter((section) => configSchema.nested?.[section])}
-        onChange={(section, rules) => updateSectionValueByPath(section, ['learning_list'], rules)}
-      />
-    ),
-  }
+  const sectionTrailingContent: Record<string, ReactNode> = {}
   const fieldTrailingContent = {
     'personality.reply_style': (
       <div className="space-y-3">

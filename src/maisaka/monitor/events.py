@@ -469,9 +469,8 @@ async def emit_flow_step(
     title: str,
     detail: str,
     cycle_id: Optional[int] = None,
-    trim: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """广播可回放的思考流程节点，可携带裁切及后台学习进度。"""
+    """广播可回放的思考流程节点。"""
 
     await _broadcast("flow.step", {
         "session_id": session_id,
@@ -481,7 +480,6 @@ async def emit_flow_step(
         "title": title,
         "detail": detail,
         "timestamp": time.time(),
-        **({"trim": trim} if trim is not None else {}),
     })
 
 

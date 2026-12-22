@@ -365,10 +365,9 @@ class RuntimeCoreCapabilityMixin:
             return {"success": False, "error": str(exc)}
 
     async def _cap_maisaka_reply_generate(self, plugin_id: str, capability: str, args: Dict[str, Any]) -> Any:
-        """复用 Replyer 人格、表达选择与 Hook 生成文本，结果仅返回调用插件。"""
+        """复用 Replyer 人格与 Hook 生成文本，结果仅返回调用插件。"""
 
         del plugin_id, capability
-        from src.chat.heart_flow.heartflow_manager import heartflow_manager
         from src.chat.message_receive.chat_manager import chat_manager
         from src.chat.replyer.document_generator import DocumentReplyGenerator
 
@@ -391,14 +390,6 @@ class RuntimeCoreCapabilityMixin:
             return {"success": False, "error": f"未找到已存在的聊天流: {stream_id}"}
 
         try:
-            runtime = await heartflow_manager.get_or_create_heartflow_chat(stream_id)
-
-            async def select_expressions(system_prompt: str) -> str:
-                response = await runtime.run_sub_agent(
-                    context_message_limit=10, system_prompt=system_prompt, request_kind="expression_selector",
-                )
-                return (response.content or "").strip()
-
             # 独立实例与材料避免后台写作混入正在进行的聊天回复；仍使用真实会话配置和完整 Replyer 链路。
             replyer = DocumentReplyGenerator(
                 chat_stream=chat_session, request_type="plugin.replyer", model_name=model_name.strip(),
@@ -408,14 +399,14 @@ class RuntimeCoreCapabilityMixin:
                 reply_tool_args={
                     "reply_reference": reference, "reply_style": "长回复", "_plugin_reply_prompt": format_instruction,
                 },
-                sub_agent_runner=select_expressions, log_reply=False,
+                log_reply=False,
             )
             if not success:
                 return {"success": False, "error": result.error_message or "Replyer 生成失败"}
             text = result.completion.response_text.strip()
             if not text:
                 return {"success": False, "error": "Replyer 返回了空文本"}
-            return {"success": True, "text": text, "selected_expression_ids": result.selected_expression_ids}
+            return {"success": True, "text": text}
         except Exception as exc:
             logger.error(f"[cap.maisaka.reply.generate] 执行失败: {exc}", exc_info=True)
             return {"success": False, "error": str(exc)}

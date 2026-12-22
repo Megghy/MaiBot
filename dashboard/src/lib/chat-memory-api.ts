@@ -7,6 +7,7 @@ import type {
   ChatMemoryCompartment,
   ChatMemoryDreamResult,
   ChatMemoryLore,
+  ChatMemoryLoreKind,
   ChatMemoryPage,
   ChatMemoryPerson,
   ChatMemoryPersonMemory,
@@ -105,18 +106,22 @@ export function deleteChatMemoryPersonMemory(id: number): Promise<{ deleted: num
 }
 
 export function getChatMemoryLore(
-  params: PageQuery & { status?: ChatMemoryStatusValue }
+  params: PageQuery & { status?: ChatMemoryStatusValue; kind?: ChatMemoryLoreKind }
 ): Promise<ChatMemoryPage<ChatMemoryLore>> {
   return backendApi.get(`${API_BASE}/lore`, {
-    query: { ...params, search: params.search || undefined },
+    query: { ...params, search: params.search || undefined, kind: params.kind || undefined },
     errorMessage: '获取群梗失败',
   })
 }
 
 export function createChatMemoryLore(body: {
   session_id: string
+  kind: ChatMemoryLoreKind
   title: string
   content: string
+  aliases?: string[]
+  visual_cues?: string[]
+  usage_example?: string
   importance: number
 }): Promise<ChatMemoryLore> {
   return backendApi.post(`${API_BASE}/lore`, { body, errorMessage: '新增群梗失败' })
@@ -124,7 +129,12 @@ export function createChatMemoryLore(body: {
 
 export function updateChatMemoryLore(
   id: number,
-  body: Partial<Pick<ChatMemoryLore, 'title' | 'content' | 'importance'>>
+  body: Partial<
+    Pick<
+      ChatMemoryLore,
+      'kind' | 'title' | 'content' | 'aliases' | 'visual_cues' | 'usage_example' | 'importance'
+    >
+  >
 ): Promise<ChatMemoryLore> {
   return backendApi.patch(`${API_BASE}/lore/${id}`, { body, errorMessage: '保存群梗失败' })
 }

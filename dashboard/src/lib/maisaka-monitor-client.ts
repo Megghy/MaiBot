@@ -74,20 +74,6 @@ export interface FlowStepEvent {
   title: string
   detail: string
   timestamp: number
-  trim?: {
-    removed_count: number
-    remaining_count: number
-    learning: {
-      status: 'pending' | 'running' | 'waiting' | 'completed' | 'no_results' | 'skipped' | 'cancelled' | 'failed'
-      detail: string
-      learners: {
-        name: string
-        status: 'running' | 'waiting' | 'completed' | 'no_results' | 'skipped' | 'disabled' | 'failed' | 'cancelled'
-        detail: string
-        contents: string[]
-      }[]
-    }
-  }
 }
 
 export interface LlmRetryEvent {

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from math import ceil
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
 import asyncio
 import json
 import time
@@ -13,7 +13,6 @@ from src.chat.debounce.message_adapter import get_message_shape
 from src.chat.heart_flow.heartFC_utils import CycleDetail
 from src.chat.message_receive.chat_manager import BotChatSession, chat_manager
 from src.chat.message_receive.message import SessionMessage
-from src.chat.replyer.expression_vector_index import expression_vector_index
 from src.chat.utils.utils import is_bot_self, is_mentioned_bot_in_message
 from src.common.data_models.mai_message_data_model import GroupInfo, MessageInfo, UserInfo
 from src.common.data_models.message_component_data_model import (
@@ -24,7 +23,7 @@ from src.common.data_models.message_component_data_model import (
 )
 from src.common.logger import get_logger
 from src.common.message_repository import find_messages
-from src.common.utils.utils_config import ChatConfigUtils, ExpressionConfigUtils, JargonConfigUtils
+from src.common.utils.utils_config import ChatConfigUtils
 from src.config.config import global_config, model_config
 from src.agent.provider import AgentToolProvider
 from src.computer.provider import ComputerToolProvider
@@ -32,9 +31,6 @@ from src.files.provider import FileToolProvider
 from src.desktop_pet.chat_tools import ChatSessionToolProvider
 from src.desktop_pet.todo_tools import TodoToolProvider
 from src.core.tooling import ToolRegistry, ToolSpec
-from src.learners.expression_learner import ExpressionLearner
-from src.learners.jargon_learner import JargonLearner
-from src.learners.jargon_miner import JargonMiner
 from src.maisaka.quote import ReplyQuoteContext, ReplyQuoteCounter
 from src.llm_models.payload_content.resp_format import RespFormat
 from src.llm_models.payload_content.tool_option import ToolDefinitionInput
@@ -74,7 +70,6 @@ from src.web_search.provider import WebSearchToolProvider
 from src.web_search.config import resolve_web_search_config
 from src.web_search.service import WebSearchService
 from src.plugin_runtime.tool_provider import PluginToolProvider
-from src.services.message_word_frequency_service import update_high_frequency_terms_from_context_messages
 
 from .chat_loop_service import ChatResponse, MaisakaChatLoopService
 from .reasoning_engine import MaisakaReasoningEngine
@@ -153,7 +148,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._chat_history: list[LLMContextMessage] = []
         self._quote_counter = ReplyQuoteCounter(session_id)
 
-        # Keep all original messages for batching and later learning.
+        # 保留批处理所需的原始消息。
         self.message_cache: list[SessionMessage] = []
         self._last_processed_index = 0
         self._internal_turn_queue: asyncio.Queue[Literal["message", "timeout", "proactive", "decision"]] = asyncio.Queue()
@@ -188,14 +183,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self.discovered_tool_names: set[str] = set()
         self.deferred_tool_specs_by_name: dict[str, ToolSpec] = {}
 
-        self._min_extraction_interval = 30
-        self._last_expression_extraction_time = 0.0
-        self._trimmed_history_learning_task: Optional[asyncio.Task[None]] = None
-        self._queued_trimmed_learning_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
-        self._expression_learner = ExpressionLearner(session_id)
-        self._jargon_learner = JargonLearner(session_id)
-        self._jargon_miner = JargonMiner(session_id, session_name=session_name)
-
         self._reasoning_engine = MaisakaReasoningEngine(self)
         self._message_turn_scheduler = MessageTurnScheduler(self)
         self._idle_backoff = IdleBackoffController(self)
@@ -223,21 +210,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
             else global_config.chat.max_private_context_size
         )
         return max(1, int(configured_context_size))
-
-    @property
-    def _enable_expression_learning(self) -> bool:
-        """返回当前会话实时生效的表达学习开关。"""
-
-        _, enable_learning = ExpressionConfigUtils.get_expression_config_for_chat(self.session_id)
-        return enable_learning
-
-
-    @property
-    def _enable_jargon_learning(self) -> bool:
-        """返回当前会话实时生效的黑话学习开关。"""
-
-        _, enable_learning = JargonConfigUtils.get_jargon_config_for_chat(self.session_id)
-        return enable_learning
 
     def _emit_monitor_session_start(self) -> None:
         """向 WebUI 监控面板同步当前会话的展示标识。"""
@@ -569,7 +541,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._mark_message_turn_unscheduled()
         self._cancel_deferred_message_turn_task()
         self._cancel_wait_timeout_task()
-        await self._cancel_trimmed_history_learning_task()
         await self._stop_background_subagents()
         while not self._internal_turn_queue.empty():
             _ = self._internal_turn_queue.get_nowait()
@@ -1362,10 +1333,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
     def _ensure_background_tasks_running(self) -> None:
         """确保后台任务仍在运行，若崩溃则自动拉起。"""
-        if not self._running:
-            return
-        if self._focus_group is not None:
-            self._ensure_expression_vector_history_backfill_running()
+        if not self._running or self._focus_group is not None:
             return
 
         if self._internal_loop_task is None or self._internal_loop_task.done():
@@ -1382,25 +1350,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
                 logger.warning(f"{self.log_prefix} 已重新拉起 Maisaka 内部循环任务")
             else:
                 logger.debug(f"{self.log_prefix} 已启动 Maisaka 内部循环任务")
-
-        self._ensure_expression_vector_history_backfill_running()
-
-    @staticmethod
-    def _should_run_expression_vector_history_backfill() -> bool:
-        """判断是否需要启动表达向量历史补建任务。"""
-
-        return global_config.expression.use_vector_expression
-
-    def _ensure_expression_vector_history_backfill_running(self) -> None:
-        """在向量表达模式下拉起全局历史表达向量补建任务。"""
-
-        if not self._should_run_expression_vector_history_backfill():
-            return
-
-        expression_config = global_config.expression
-        expression_vector_index.ensure_history_backfill_task(
-            index_path=expression_config.expression_vector_index_path,
-        )
 
     def _register_tool_providers(self) -> None:
         """注册 Maisaka 运行时默认启用的工具 Provider。"""
@@ -1910,249 +1859,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         if self._pending_wait_tool_call_id is None:
             return set()
         return {self._pending_wait_tool_call_id}
-
-    async def _trigger_trimmed_history_learning(
-        self,
-        context_messages: Sequence[LLMContextMessage],
-        *,
-        on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
-    ) -> None:
-        """提交对 Maisaka 裁切历史的后台学习任务。"""
-
-        async def report_skip(reason: str) -> None:
-            if on_progress is not None:
-                await on_progress({"status": "skipped", "detail": reason, "learners": []})
-
-        if not context_messages:
-            await report_skip("没有可用于学习的裁切消息")
-            return
-        enable_expression_learning = self._enable_expression_learning
-        enable_jargon_learning = self._enable_jargon_learning
-        enable_high_frequency_learning = enable_expression_learning or enable_jargon_learning
-        # 必须在检查后台任务/触发间隔之前收集，否则等待期间裁切的素材会永久漏学。
-        for enabled, learner in (
-            (enable_expression_learning, self._expression_learner),
-            (enable_jargon_learning, self._jargon_learner),
-        ):
-            if enabled:
-                learner.collect_context_messages(context_messages)
-            else:
-                learner.pending_messages.clear()
-        if not enable_high_frequency_learning:
-            await report_skip("表达与黑话学习未启用")
-            return
-
-        if self._trimmed_history_learning_task is not None and not self._trimmed_history_learning_task.done():
-            if on_progress is not None:
-                async def report_queued_result(progress: Dict[str, Any]) -> None:
-                    # 后续批次复用后台任务；新卡片也要收到结果，不能永久停在“等待”。
-                    await on_progress({
-                        **progress,
-                        "learners": [
-                            {**item, "status": "skipped", "detail": "本轮与上一批合并学习，未单独统计高频词", "contents": []}
-                            if item["name"] == "高频词学习" else item
-                            for item in progress["learners"]
-                        ],
-                    })
-
-                previous_progress = self._queued_trimmed_learning_progress
-                self._queued_trimmed_learning_progress = report_queued_result
-                if previous_progress is not None:
-                    await previous_progress({
-                        "status": "skipped", "detail": "素材已合并到后续裁切批次，结果请查看最新的学习卡片", "learners": [],
-                    })
-                await on_progress({
-                    "status": "waiting",
-                    "detail": "上一批学习仍在运行，已收集本轮素材；达到门槛后自动继续学习",
-                    "learners": [
-                        {
-                            "name": name,
-                            "status": "waiting" if enabled else "disabled",
-                            "contents": [],
-                            "detail": (
-                                learner.pending_messages.waiting_detail(learner.min_messages_for_extraction)
-                                if enabled else "学习未启用"
-                            ),
-                        }
-                        for name, enabled, learner in (
-                            ("表达学习", enable_expression_learning, self._expression_learner),
-                            ("黑话学习", enable_jargon_learning, self._jargon_learner),
-                        )
-                    ] + [{
-                        "name": "高频词学习", "status": "skipped", "contents": [],
-                        "detail": "上一批学习仍在运行，本轮未执行高频词统计",
-                    }],
-                })
-            return
-
-        pending_context_count = len(context_messages)
-        logger.info(
-            f"{self.log_prefix} 提交裁切历史后台学习: "
-            f"裁切上下文消息数量={pending_context_count} "
-            f"是否启用表达学习={enable_expression_learning} "
-            f"是否启用黑话学习={enable_jargon_learning} "
-            f"是否启用高频词学习={enable_high_frequency_learning}"
-        )
-
-        self._queued_trimmed_learning_progress = None
-        self._trimmed_history_learning_task = asyncio.create_task(
-            self._run_trimmed_history_learning(
-                list(context_messages),
-                enable_expression_learning=enable_expression_learning,
-                enable_jargon_learning=enable_jargon_learning,
-                enable_high_frequency_learning=enable_high_frequency_learning,
-                on_progress=on_progress,
-            )
-        )
-        self._trimmed_history_learning_task.add_done_callback(self._handle_trimmed_history_learning_done)
-
-    async def _run_trimmed_history_learning(
-        self,
-        context_messages: Sequence[LLMContextMessage],
-        *,
-        enable_expression_learning: bool,
-        enable_jargon_learning: bool,
-        enable_high_frequency_learning: bool,
-        on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
-    ) -> None:
-        """并行执行学习，按批次回传进度与实际处理内容。"""
-
-        learners: List[Dict[str, Any]] = [
-            {"name": name, "status": "running" if enabled else "disabled", "contents": [], "detail": ""}
-            for name, enabled in (
-                ("表达学习", enable_expression_learning),
-                ("黑话学习", enable_jargon_learning),
-                ("高频词学习", enable_high_frequency_learning),
-            )
-        ]
-
-        async def publish(status: str) -> None:
-            progress = {"status": status, "detail": "", "learners": [dict(item) for item in learners]}
-            if on_progress is not None:
-                # 每次发送完整快照，回放时同一张裁切卡片可恢复到最后状态。
-                await on_progress(progress)
-            if self._queued_trimmed_learning_progress is not None:
-                await self._queued_trimmed_learning_progress(progress)
-
-        learning_sources = {
-            "表达学习": self._expression_learner,
-            "黑话学习": self._jargon_learner,
-        }
-
-        async def run_learning(item: Dict[str, Any], delay: float) -> bool:
-            contents: List[str] = []
-            try:
-                if item["name"] in learning_sources:
-                    learner = learning_sources[item["name"]]
-                    if len(learner.pending_messages) >= learner.min_messages_for_extraction and delay > 0:
-                        item.update(status="waiting", detail=f"距离上次学习不足 {self._min_extraction_interval} 秒，等待 {delay:.1f} 秒后自动执行")
-                        await publish("waiting")
-                        await asyncio.sleep(delay)
-                    enabled = self._enable_expression_learning if item["name"] == "表达学习" else self._enable_jargon_learning
-                    if not enabled:
-                        learner.pending_messages.clear()
-                        item.update(status="disabled", detail="学习开关已关闭，已清空待学习素材")
-                        return False
-                    dropped_count = learner.pending_messages.dropped_count
-                    item["status"] = "running"
-                    if len(learner.pending_messages) >= learner.min_messages_for_extraction:
-                        self._last_expression_extraction_time = time.time()
-                    if item["name"] == "表达学习":
-                        changed = await self._expression_learner.learn_from_context_messages([], learned_contents=contents)
-                    else:
-                        changed = await self._jargon_learner.learn_from_context_messages(
-                            [], self._jargon_miner, learned_contents=contents
-                        )
-                    item.update(status=learner.learning_status, detail=learner.learning_detail)
-                    if dropped_count and "淘汰" not in item["detail"]:
-                        item["detail"] += f"；积压超过 100 条，已淘汰最旧的 {dropped_count} 条素材"
-                else:
-                    updated_count = await asyncio.to_thread(
-                        update_high_frequency_terms_from_context_messages,
-                        context_messages,
-                        learned_contents=contents,
-                    )
-                    changed = updated_count > 0
-                    item.update(
-                        status="completed" if changed else "no_results",
-                        detail=f"更新 {updated_count} 个词条" if changed else "用户正文中没有出现至少 2 次的有效词条",
-                    )
-            except asyncio.CancelledError:
-                item.update(status="cancelled", detail="学习已取消")
-                raise
-            except Exception as exc:
-                logger.exception(f"{self.log_prefix} 裁切历史{item['name']}异常")
-                item.update(status="failed", detail=str(exc))
-                changed = False
-            finally:
-                item["contents"] = contents
-                await publish("running")
-            return changed
-
-        await publish("running")
-        batch = [item for item in learners if item["status"] == "running"]
-        while batch:
-            delay = max(0.0, self._min_extraction_interval - (time.time() - self._last_expression_extraction_time))
-            try:
-                results = await asyncio.gather(*(run_learning(item, delay) for item in batch))
-            except asyncio.CancelledError:
-                await publish("cancelled")
-                raise
-            statuses = {item["status"] for item in learners}
-            final_status = next(
-                (status for status in ("failed", "waiting", "completed", "no_results") if status in statuses),
-                "skipped",
-            )
-            await publish(final_status)
-            if any(results):
-                logger.info(f"{self.log_prefix} 裁切历史学习成功")
-            # 执行期间的新素材和并发闸门暂拒的素材，满足数量条件后自动继续；
-            # 无效配置、无法解析聊天流等明确跳过的情况不会自动重试。
-            batch = [
-                item for item in learners
-                if item["name"] in learning_sources
-                and item["status"] not in ("disabled", "failed")
-                and not learning_sources[item["name"]].learning_retry_blocked
-                and len(learning_sources[item["name"]].pending_messages)
-                >= learning_sources[item["name"]].min_messages_for_extraction
-            ]
-
-    def _handle_trimmed_history_learning_done(self, task: asyncio.Task[None]) -> None:
-        """清理裁切历史后台学习任务状态。"""
-
-        if self._trimmed_history_learning_task is task:
-            self._trimmed_history_learning_task = None
-            self._queued_trimmed_learning_progress = None
-        if task.cancelled():
-            logger.debug(f"{self.log_prefix} 裁切历史后台学习已取消")
-            return
-        try:
-            task.result()
-        except Exception as exc:
-            logger.error(f"{self.log_prefix} 裁切历史后台学习任务异常: {exc}")
-
-    async def _cancel_trimmed_history_learning_task(self) -> None:
-        """取消当前会话正在运行的裁切历史后台学习任务。"""
-
-        task = self._trimmed_history_learning_task
-        if task is None:
-            return
-        if task.done():
-            self._trimmed_history_learning_task = None
-            return
-
-        task.cancel()
-        try:
-            await asyncio.wait_for(task, timeout=3.0)
-        except asyncio.CancelledError:
-            pass
-        except asyncio.TimeoutError:
-            logger.warning(f"{self.log_prefix} 等待裁切历史后台学习取消超时，继续停止运行时")
-        except Exception as exc:
-            logger.error(f"{self.log_prefix} 裁切历史后台学习取消时异常: {exc}")
-        finally:
-            if self._trimmed_history_learning_task is task:
-                self._trimmed_history_learning_task = None
 
     async def _init_mcp(self) -> None:
         """初始化 MCP 工具并注册到统一工具层。"""

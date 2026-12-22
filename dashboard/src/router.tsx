@@ -120,32 +120,11 @@ const promptManagementRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/config/prompts'), 'PromptManagementPage'),
 })
 
-// 旧表情包地址进入学习页的表情包页签。
+// 资源管理路由 - 表情包管理
 const emojiManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/resource/emoji',
-  beforeLoad: () => {
-    throw redirect({ to: '/resource/learning', search: { tab: 'emoji' }, replace: true })
-  },
-})
-
-// 资源管理路由 - 学习（表达方式、黑话与表情包）
-const learningRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/resource/learning',
-  validateSearch: (search: Record<string, unknown>): { tab: 'expression' | 'jargon' | 'emoji' } => ({
-    tab: search.tab === 'jargon' || search.tab === 'emoji' ? search.tab : 'expression',
-  }),
-  component: lazyRouteComponent(() => import('./routes/resource/learning'), 'LearningPage'),
-})
-
-// 旧表达方式地址进入学习页的表达页签。
-const expressionManagementRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/resource/expression',
-  beforeLoad: () => {
-    throw redirect({ to: '/resource/learning', search: { tab: 'expression' }, replace: true })
-  },
+  component: lazyRouteComponent(() => import('./routes/resource/emoji'), 'EmojiManagementPage'),
 })
 
 // 资源管理路由 - 人物信息管理
@@ -153,15 +132,6 @@ const personManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/resource/person',
   component: lazyRouteComponent(() => import('./routes/person'), 'PersonManagementPage'),
-})
-
-// 旧黑话地址进入学习页的黑话页签。
-const jargonManagementRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/resource/jargon',
-  beforeLoad: () => {
-    throw redirect({ to: '/resource/learning', search: { tab: 'jargon' }, replace: true })
-  },
 })
 
 // 资源管理路由 - 群聊记忆（ChatMagicContext）
@@ -230,13 +200,6 @@ const chatRoute = createRoute({
     observe: typeof search.observe === 'string' && search.observe ? search.observe : undefined,
   }),
   component: lazyRouteComponent(() => import('./routes/chat/index'), 'ChatPage'),
-})
-
-// 聊天管理路由
-const chatManagementRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/chat-management',
-  component: lazyRouteComponent(() => import('./routes/chat-management'), 'ChatManagementPage'),
 })
 
 // 外部程序嵌入用聊天室路由，不挂载 dashboard 顶栏
@@ -406,9 +369,6 @@ const routeTree = rootRoute.addChildren([
     modelConfigRoute,
     promptManagementRoute,
     emojiManagementRoute,
-    learningRoute,
-    expressionManagementRoute,
-    jargonManagementRoute,
     personManagementRoute,
     chatMemoryRoute,
     pluginsRoute,
@@ -424,7 +384,6 @@ const routeTree = rootRoute.addChildren([
     agentRoute,
     computerRoute,
     filesRoute,
-    chatManagementRoute,
     chatRoute,
     manageRoute,
     settingsRoute,

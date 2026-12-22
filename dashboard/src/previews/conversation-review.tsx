@@ -150,18 +150,7 @@ const rounds: TimelineEntry[] = [
     timestamp: 1792217910,
     data: {
       session_id: '0', run_id: 'preview', cycle_id: 2,
-      step: 'context.trimmed', title: '上下文裁切', detail: '', timestamp: 1792217910,
-      trim: {
-        removed_count: 74, remaining_count: 50,
-        learning: {
-          status: 'completed', detail: '',
-          learners: [
-            { name: '表达学习', status: 'completed', detail: '写入 4 条表达', contents: ['表示赞同 → 确实如此', '表示惊讶 → 这么厉害', '分享喜悦 → 今天真开心', '表达感谢 → 谢谢你'] },
-            { name: '黑话学习', status: 'completed', detail: '处理 2 个黑话候选', contents: ['好耶', '绝绝子'] },
-            { name: '高频词学习', status: 'completed', detail: '更新 2 个词条', contents: ['模型（4 次）', 'agent（2 次）'] },
-          ],
-        },
-      },
+      step: 'context.trimmed', title: '上下文裁切', detail: '已裁切 74 条，保留 50 条。', timestamp: 1792217910,
     } satisfies FlowStepEvent,
   },
 ]

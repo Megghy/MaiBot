@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
+import json
 
 from src.common.logger import get_logger
 from src.core.tooling import ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
@@ -62,7 +63,7 @@ def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
     }
     properties["target_type"] = {
         "type": "string",
-        "description": "记忆类型过滤：all 全部；person_memory 熟人记忆；group_lore 群共梗；compartment 历史聊天片段。",
+        "description": "记忆类型过滤：all 全部；person_memory 熟人记忆；group_lore 群梗、黑话和梗图；compartment 历史聊天片段。",
         "enum": ["all", "person_memory", "group_lore", "compartment"],
         "default": "all",
     }
@@ -100,7 +101,11 @@ def _parse_local_time_to_utc_iso(raw_value: Any, *, end_of_day: bool = False) ->
     raise ValueError(f"时间格式无效：{text}，请使用 YYYY/MM/DD 或 YYYY/MM/DD HH:mm。")
 
 
-def _format_chat_memory_hit(hit: Dict[str, Any]) -> tuple[str, str]:
+def _title_with_aliases(title: str, aliases: List[str]) -> str:
+    return f"{title}（亦称：{' / '.join(aliases)}）" if aliases else title
+
+
+def _format_chat_memory_hit(hit: Dict[str, Any], aliases: List[str]) -> tuple[str, str]:
     target_type = str(hit.get("target_type") or "")
     hit_id = hit.get("id")
     ref_suffix = f" | {target_type}#{hit_id}" if target_type and hit_id is not None else ""
@@ -121,7 +126,10 @@ def _format_chat_memory_hit(hit: Dict[str, Any]) -> tuple[str, str]:
         return "历史片段", f"{tag} {label}{content}"
 
     if target_type == "group_lore":
-        label = f"{title} · " if title and not content.startswith(title) else ""
+        if aliases:
+            label = f"{_title_with_aliases(title, aliases)} · "
+        else:
+            label = f"{title} · " if title and not content.startswith(title) else ""
         return "群共梗", f"[群共梗{ref_suffix}] {label}{content}"
 
     category = str(hit.get("category") or "").upper()
@@ -188,7 +196,7 @@ async def _handle_chat_memory_tool(
         f"mode={mode} type={effective_target_type} query={clean_query!r} person_name={person_name!r}"
     )
     try:
-        payload = await chat_memory_service.search_memories(
+        payload, fallback_applied = await _search_with_person_retry(
             session_id,
             query=clean_query,
             target_type=effective_target_type,
@@ -201,65 +209,69 @@ async def _handle_chat_memory_tool(
         logger.exception(f"{runtime.log_prefix} ChatMemory 检索执行异常: {exc}")
         return tool_ctx.build_failure_result(invocation.tool_name, f"长期记忆检索失败：{exc}")
 
-    hits: list[dict[str, Any]] = list(payload.get("hits") or [])
-    effective_mode = str(payload.get("mode") or mode)
-    fallback_applied = False
-    if not hits and person_name and clean_query:
-        fallback_payload = await chat_memory_service.search_memories(
-            session_id,
-            query=clean_query,
-            target_type=effective_target_type,
-            person_name="",
-            start_iso=start_iso,
-            end_iso=end_iso,
-            limit=limit,
-        )
-        fallback_hits = list(fallback_payload.get("hits") or [])
-        if fallback_hits:
-            hits = fallback_hits
-            effective_mode = str(fallback_payload.get("mode") or effective_mode)
-            fallback_applied = True
-
-    formatted_lines: list[str] = []
-    structured_hits: list[dict[str, Any]] = []
-    for index, hit in enumerate(hits, start=1):
-        hit_type, line = _format_chat_memory_hit(hit)
-        formatted_lines.append(f"{index}. {line}")
-        structured_hits.append(
-            {
-                "id": hit.get("id"),
-                "target_type": hit.get("target_type"),
-                "type": hit_type,
-                "title": str(hit.get("title") or ""),
-                "content": str(hit.get("content") or ""),
-                "status": str(hit.get("status") or "active"),
-                "category": hit.get("category"),
-                "start_ts": hit.get("start_ts"),
-                "end_ts": hit.get("end_ts"),
-                "rerank_score": hit.get("rerank_score"),
-                "vector_score": hit.get("vector_score"),
-            }
-        )
-
-    structured_content: Dict[str, Any] = {
+    structured_content = {
         "backend": "chat_memory",
         "query": clean_query,
         "mode": mode,
-        "effective_mode": effective_mode,
+        "effective_mode": str(payload.get("mode") or mode),
         "target_type": effective_target_type,
         "person_name": person_name,
         "time_start": start_iso,
         "time_end": end_iso,
         "limit": limit,
         "fallback_applied": fallback_applied,
-        "hits": structured_hits,
     }
+    return _build_chat_memory_result(tool_ctx, invocation.tool_name, payload.get("hits") or [], structured_content)
+
+
+async def _search_with_person_retry(session_id: str, **filters: Any) -> Tuple[Dict[str, Any], bool]:
+    payload = await chat_memory_service.search_memories(session_id, **filters)
+    if not payload.get("hits") and filters["person_name"] and filters["query"]:
+        retry = await chat_memory_service.search_memories(session_id, **(filters | {"person_name": ""}))
+        if retry.get("hits"):
+            return {**retry, "mode": retry.get("mode") or payload.get("mode")}, True
+    return payload, False
+
+
+def _build_chat_memory_result(
+    tool_ctx: BuiltinToolRuntimeContext,
+    tool_name: str,
+    hits: List[Dict[str, Any]],
+    structured_content: Dict[str, Any],
+) -> ToolExecutionResult:
+
+    formatted_lines: list[str] = []
+    structured_hits: list[dict[str, Any]] = []
+    for index, hit in enumerate(hits, start=1):
+        is_lore = hit.get("target_type") == "group_lore"
+        aliases = json.loads(hit["aliases_json"]) if is_lore else []
+        hit_type, line = _format_chat_memory_hit(hit, aliases)
+        formatted_lines.append(f"{index}. {line}")
+        structured_hit = {
+            "id": hit.get("id"),
+            "target_type": hit.get("target_type"),
+            "type": hit_type,
+            "title": str(hit.get("title") or ""),
+            "content": str(hit.get("content") or ""),
+            "status": str(hit.get("status") or "active"),
+            "category": hit.get("category"),
+            "start_ts": hit.get("start_ts"),
+            "end_ts": hit.get("end_ts"),
+            "rerank_score": hit.get("rerank_score"),
+            "vector_score": hit.get("vector_score"),
+        }
+        if is_lore:
+            structured_hit.update(kind=hit["kind"], aliases=aliases)
+        structured_hits.append(structured_hit)
+
+    structured_content["hits"] = structured_hits
 
     if not formatted_lines:
         content = "未找到匹配的长期记忆。"
     else:
         content = "\n".join(formatted_lines)
-        if fallback_applied:
+        if structured_content["fallback_applied"]:
+            person_name = structured_content["person_name"]
             content = f"提示：按人物「{person_name}」定向检索未命中，已自动降级为全会话语义检索。\n{content}"
 
     metadata: Dict[str, Any] = {}
@@ -268,7 +280,7 @@ async def _handle_chat_memory_tool(
         metadata["replyer_memory_reference"] = replyer_memory_reference
 
     return tool_ctx.build_success_result(
-        invocation.tool_name,
+        tool_name,
         content,
         structured_content=structured_content,
         metadata=metadata,
@@ -303,6 +315,7 @@ def _build_replyer_memory_reference(structured_content: Dict[str, Any]) -> str:
             continue
         hit_type = str(raw_hit.get("type") or "").strip()
         title = str(raw_hit.get("title") or "").strip()
+        title = _title_with_aliases(title, raw_hit.get("aliases", []))
         label_parts = [part for part in (title, hit_type) if part]
         label = f"（{' / '.join(label_parts)}）" if label_parts else ""
         normalized_content = " ".join(content.split())

@@ -26,6 +26,7 @@ import { SegmentedFilter } from './SegmentedFilter'
 import { formatMemoryTime, useMemoryAction } from './utils'
 
 const TONE_TEXT = { fact: '事实', self_deprecation: '自嘲', joke: '玩笑' } as const
+const LORE_KIND_LABELS = { slang: '黑话', meme: '梗图', gag: '桥段' } as const
 
 export function CandidatesTab({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient()
@@ -115,7 +116,18 @@ export function CandidatesTab({ sessionId }: { sessionId: string }) {
               items.map((candidate) => (
                 <TableRow key={`${candidate.kind}-${candidate.id}`} className="group">
                   <TableCell className="truncate font-medium">
-                    {candidate.kind === 'person' ? candidate.person_name : candidate.title}
+                    {candidate.kind === 'person' ? (
+                      candidate.person_name
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        {candidate.lore_kind && (
+                          <Badge variant={candidate.lore_kind === 'gag' ? 'outline' : 'secondary'}>
+                            {LORE_KIND_LABELS[candidate.lore_kind]}
+                          </Badge>
+                        )}
+                        <span className="truncate">{candidate.title}</span>
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="break-words whitespace-normal">
                     {candidate.content}

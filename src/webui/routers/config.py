@@ -32,11 +32,10 @@ from src.config.model_configs import (
 from src.config.official_configs import (
     BotConfig,
     ChatConfig,
+    ChatMemoryConfig,
     ChineseTypoConfig,
     DebugConfig,
     EmojiConfig,
-    ExpressionConfig,
-    JargonConfig,
     KeywordReactionConfig,
     LogConfig,
     MaimMessageConfig,
@@ -1301,8 +1300,7 @@ def get_config_section_schema(section_name: str):
     - visual: VisualConfig
     - message_receive: MessageReceiveConfig
     - emoji: EmojiConfig
-    - expression: ExpressionConfig
-    - jargon: JargonConfig
+    - chat_memory: ChatMemoryConfig
     - keyword_reaction: KeywordReactionConfig
     - chinese_typo: ChineseTypoConfig
     - response_post_process: ResponsePostProcessConfig
@@ -1327,8 +1325,7 @@ def get_config_section_schema(section_name: str):
         "visual": VisualConfig,
         "message_receive": MessageReceiveConfig,
         "emoji": EmojiConfig,
-        "expression": ExpressionConfig,
-        "jargon": JargonConfig,
+        "chat_memory": ChatMemoryConfig,
         "keyword_reaction": KeywordReactionConfig,
         "chinese_typo": ChineseTypoConfig,
         "response_post_process": ResponsePostProcessConfig,

@@ -5,11 +5,11 @@ import {
   HardDrive,
   Home,
   MessageCircle,
-  MessageSquare,
   MessagesSquare,
   Monitor,
   Puzzle,
   Settings,
+  Smile,
   Store,
   Wifi,
 } from 'lucide-react'
@@ -23,7 +23,7 @@ const LocalChatIcon = createStreamlineIcon('desktop-chat-remix', MessageCircle)
 const BotConfigIcon = createStreamlineIcon('page-setting-remix', Settings)
 const ModelIcon = createStreamlineIcon('module-remix', Box)
 const PromptIcon = createStreamlineIcon('script-1-remix', FileText)
-const LearningIcon = createStreamlineIcon('chat-bubble-square-write-remix', MessageSquare)
+const EmojiIcon = createStreamlineIcon('sticker-circle-remix', Smile)
 const ChatMemoryIcon = createStreamlineIcon('chat-two-bubbles-oval-remix', MessagesSquare)
 const PluginConfigIcon = createStreamlineIcon('application-add-remix', Puzzle)
 const AdapterManagementIcon = createStreamlineIcon('router-wifi-network-solid', Wifi)
@@ -71,10 +71,9 @@ export const menuSections: MenuSection[] = [
     title: 'sidebar.groups.botResources',
     items: [
       {
-        icon: LearningIcon,
-        label: 'sidebar.menu.learning',
-        path: '/resource/learning',
-        searchDescription: 'search.items.learningDesc',
+        icon: EmojiIcon,
+        label: 'sidebar.menu.emojiManagement',
+        path: '/resource/emoji',
       },
       {
         icon: ChatMemoryIcon,

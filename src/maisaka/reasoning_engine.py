@@ -66,7 +66,6 @@ from src.maisaka.builtin_tool.send_emoji import handle_tool as execute_send_emoj
 from src.maisaka.context.messages import (
     ComplexSessionMessage,
     LLMContextMessage,
-    ReferenceMessage,
     SessionBackedMessage,
     ToolResultMediaMessage,
     ToolResultMessage,
@@ -79,10 +78,6 @@ from src.maisaka.context.history import (
     build_visible_text_from_sequence,
 )
 from src.maisaka.visual.chat_history_refresher import _refresh_pending_visual_components
-from src.maisaka.jargon_context_matcher import (
-    build_jargon_reference_message,
-    extract_jargon_reference_contents,
-)
 from src.maisaka.memory.heuristic_injector import heuristic_memory_injector
 from src.maisaka.monitor.tool_media import build_tool_result_images
 from src.maisaka.context.compaction import ContextSummaryMessage, build_context_summary
@@ -368,26 +363,6 @@ class MaisakaReasoningEngine:
             injected_messages.append(heuristic_memory_message)
         injected_messages.extend(profile_messages)
         return injected_messages
-
-    def _refresh_jargon_reference_message(self) -> Optional[ReferenceMessage]:
-        """基于当前 planner 上下文刷新黑话参考消息。"""
-
-        existing_jargon_contents = extract_jargon_reference_contents(self._runtime._chat_history)
-        selected_history, _ = self._runtime._chat_loop_service.select_llm_context_messages(
-            self._runtime._chat_history,
-            request_kind="planner",
-            max_context_size=self._runtime._max_context_size,
-            is_group_chat=self._runtime.chat_stream.is_group_session,
-        )
-        reference_message = build_jargon_reference_message(
-            session_id=str(self._runtime.session_id or ""),
-            context_messages=selected_history,
-            excluded_contents=existing_jargon_contents,
-        )
-        if reference_message is None:
-            return None
-        self._runtime._chat_history.append(reference_message)
-        return reference_message
 
     def _end_planner_no_tool_cycle(
         self,
@@ -692,16 +667,6 @@ class MaisakaReasoningEngine:
         self._runtime._update_stage_status("组织上下文", "正在准备：可用工具", round_text=round_text)
         action_tool_definitions, deferred_tools_reminder = await self._build_action_tool_definitions()
         logger.info(f"{self._runtime.log_prefix} 上下文准备: 可用工具 耗时={time.perf_counter() - context_started:.2f}s")
-        self._runtime._update_stage_status("组织上下文", "正在准备：黑话参考", round_text=round_text)
-        jargon_started = time.perf_counter()
-        try:
-            jargon_reference_message = self._refresh_jargon_reference_message()
-            if jargon_reference_message is not None:
-                logger.debug(f"{self._runtime.log_prefix} 已刷新黑话参考消息")
-        except Exception as exc:
-            logger.debug(f"{self._runtime.log_prefix} 黑话参考消息刷新失败，已跳过: {exc}")
-        finally:
-            logger.info(f"{self._runtime.log_prefix} 上下文准备: 黑话参考 耗时={time.perf_counter() - jargon_started:.2f}s")
         injected_user_messages = await self._build_planner_injected_user_messages(
             profile_message=trigger_message,
             source_messages=source_messages,
@@ -1520,32 +1485,17 @@ class MaisakaReasoningEngine:
         if trimmed_chat_count <= 0:
             return
         # 常规收尾不单独展示，仅在确实裁切上下文后记录附加处理。
-        # 捕获本次运行与轮次，后台学习结束时可能已进入下一轮。
-        run_id = self._runtime._monitor_run_id
-        cycle_id = cycle_detail.cycle_id
-
-        async def report_learning(learning: Dict[str, Any]) -> None:
-            await emit_flow_step(
-                session_id=self._runtime.session_id,
-                run_id=run_id,
-                cycle_id=cycle_id,
-                step="context.trimmed",
-                title="上下文裁切",
-                detail=f"已裁切 {trimmed_chat_count} 条，保留 {process_result.remaining_context_count} 条上下文。",
-                trim={
-                    "removed_count": trimmed_chat_count,
-                    "remaining_count": process_result.remaining_context_count,
-                    "learning": learning,
-                },
-            )
-
-        await report_learning({"status": "pending", "detail": "准备学习", "learners": []})
+        await emit_flow_step(
+            session_id=self._runtime.session_id,
+            run_id=self._runtime._monitor_run_id,
+            cycle_id=cycle_detail.cycle_id,
+            step="context.trimmed",
+            title="上下文裁切",
+            detail=f"已裁切 {trimmed_chat_count} 条，保留 {process_result.remaining_context_count} 条上下文。",
+        )
         self._runtime._log_history_trimmed(
             trimmed_chat_count,
             process_result.remaining_context_count,
-        )
-        await self._runtime._trigger_trimmed_history_learning(
-            process_result.removed_messages, on_progress=report_learning
         )
 
     @staticmethod

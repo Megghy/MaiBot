@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, ArchiveRestore, Edit, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DataPagination } from '@/components/ui/data-pagination'
 import { DataPanel } from '@/components/ui/surface'
@@ -21,15 +22,66 @@ import {
   setChatMemoryLoreArchived,
   updateChatMemoryLore,
 } from '@/lib/chat-memory-api'
-import type { ChatMemoryLore, ChatMemoryStatusValue } from '@/types/chat-memory'
+import type {
+  ChatMemoryLore,
+  ChatMemoryLoreKind,
+  ChatMemoryStatusValue,
+} from '@/types/chat-memory'
 
 import type { ConfirmRequest, FormRequest } from './shared'
 import { SegmentedFilter } from './SegmentedFilter'
-import { type FormFieldSpec, IMPORTANCE_FIELD, formatMemoryTime, useMemoryAction } from './utils'
+import {
+  type FormFieldSpec,
+  IMPORTANCE_FIELD,
+  formatMemoryTime,
+  parseMemoryTags,
+  useMemoryAction,
+} from './utils'
+
+type LoreKindFilter = 'all' | ChatMemoryLoreKind
+
+const LORE_KIND_LABELS: Record<ChatMemoryLoreKind, string> = {
+  slang: '黑话',
+  meme: '梗图',
+  gag: '桥段',
+}
 
 const LORE_FIELDS: FormFieldSpec[] = [
+  {
+    name: 'kind',
+    label: '类型',
+    kind: 'select',
+    options: [
+      { value: 'slang', label: '黑话' },
+      { value: 'meme', label: '梗图' },
+      { value: 'gag', label: '桥段' },
+    ],
+  },
   { name: 'title', label: '梗名', kind: 'text', maxLength: 48 },
-  { name: 'content', label: '内容', kind: 'textarea', maxLength: 48, rows: 2 },
+  { name: 'content', label: '释义', kind: 'textarea', maxLength: 96, rows: 3 },
+  {
+    name: 'aliases',
+    label: '别名',
+    kind: 'text',
+    maxLength: 160,
+    optional: true,
+    placeholder: '逗号或顿号分隔',
+  },
+  {
+    name: 'visual_cues',
+    label: '视觉线索',
+    kind: 'text',
+    maxLength: 160,
+    optional: true,
+    placeholder: '逗号或顿号分隔',
+  },
+  {
+    name: 'usage_example',
+    label: '例句',
+    kind: 'text',
+    maxLength: 120,
+    optional: true,
+  },
   IMPORTANCE_FIELD,
 ]
 
@@ -49,12 +101,20 @@ export function LoreTab({
   const queryClient = useQueryClient()
   const run = useMemoryAction()
   const [status, setStatus] = useState<ChatMemoryStatusValue>('active')
+  const [kindFilter, setKindFilter] = useState<LoreKindFilter>('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const query = useQuery({
-    queryKey: ['chat-memory', sessionId, 'lore', status, search, page, pageSize],
+    queryKey: ['chat-memory', sessionId, 'lore', status, kindFilter, search, page, pageSize],
     queryFn: () =>
-      getChatMemoryLore({ session_id: sessionId, status, search, page, page_size: pageSize }),
+      getChatMemoryLore({
+        session_id: sessionId,
+        status,
+        kind: kindFilter === 'all' ? undefined : kindFilter,
+        search,
+        page,
+        page_size: pageSize,
+      }),
   })
   const items = query.data?.items ?? []
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['chat-memory'] })
@@ -64,13 +124,33 @@ export function LoreTab({
       title: lore ? '编辑群梗' : '添加群梗',
       fields: LORE_FIELDS,
       initial: lore
-        ? { title: lore.title, content: lore.content, importance: lore.importance }
-        : { title: '', content: '', importance: 60 },
+        ? {
+            kind: lore.kind,
+            title: lore.title,
+            content: lore.content,
+            aliases: lore.aliases.join('、'),
+            visual_cues: lore.visual_cues.join('、'),
+            usage_example: lore.usage_example ?? '',
+            importance: lore.importance,
+          }
+        : {
+            kind: 'slang',
+            title: '',
+            content: '',
+            aliases: '',
+            visual_cues: '',
+            usage_example: '',
+            importance: 60,
+          },
       submitLabel: lore ? '保存' : '添加',
       onSubmit: async (values) => {
         const body = {
+          kind: String(values.kind) as ChatMemoryLoreKind,
           title: String(values.title).trim(),
           content: String(values.content).trim(),
+          aliases: parseMemoryTags(values.aliases),
+          visual_cues: parseMemoryTags(values.visual_cues),
+          usage_example: String(values.usage_example ?? '').trim(),
           importance: Number(values.importance),
         }
         const result = await run(
@@ -105,7 +185,7 @@ export function LoreTab({
 
   return (
     <DataPanel padding="none" inset className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         <SegmentedFilter
           value={status}
           onChange={(value) => {
@@ -115,6 +195,19 @@ export function LoreTab({
           options={[
             { value: 'active', label: '活跃' },
             { value: 'archived', label: '已归档' },
+          ]}
+        />
+        <SegmentedFilter
+          value={kindFilter}
+          onChange={(value) => {
+            setKindFilter(value)
+            setPage(1)
+          }}
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'slang', label: '黑话' },
+            { value: 'meme', label: '梗图' },
+            { value: 'gag', label: '桥段' },
           ]}
         />
         {status === 'active' && query.data && (
@@ -130,7 +223,7 @@ export function LoreTab({
       <div className="min-h-0 flex-1 overflow-auto">
         <Table density="compact" className="table-fixed" aria-label="群梗">
           <colgroup>
-            <col className="w-[22%]" />
+            <col className="w-[24%]" />
             <col />
             <col className="w-16" />
             <col className="w-14" />
@@ -140,7 +233,7 @@ export function LoreTab({
           <TableHeader>
             <TableRow>
               <TableHead>梗名</TableHead>
-              <TableHead>内容</TableHead>
+              <TableHead>释义</TableHead>
               <TableHead className="text-center">重要度</TableHead>
               <TableHead className="text-center">次数</TableHead>
               <TableHead>最近</TableHead>
@@ -165,10 +258,36 @@ export function LoreTab({
             ) : (
               items.map((lore) => (
                 <TableRow key={lore.id} className="group">
-                  <TableCell className="truncate font-medium" title={lore.title}>
-                    {lore.title}
+                  <TableCell className="align-top">
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={lore.kind === 'gag' ? 'outline' : 'secondary'} className="shrink-0">
+                        {LORE_KIND_LABELS[lore.kind]}
+                      </Badge>
+                      <span className="truncate font-medium" title={lore.title}>
+                        {lore.title}
+                      </span>
+                    </div>
+                    {lore.aliases.length > 0 && (
+                      <div className="text-muted-foreground mt-1 truncate text-xs" title={lore.aliases.join(' / ')}>
+                        {lore.aliases.join(' / ')}
+                      </div>
+                    )}
                   </TableCell>
-                  <TableCell className="break-words whitespace-normal">{lore.content}</TableCell>
+                  <TableCell className="break-words whitespace-normal align-top">
+                    <div>{lore.content}</div>
+                    {lore.visual_cues.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {lore.visual_cues.map((cue) => (
+                          <span
+                            key={cue}
+                            className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[11px]"
+                          >
+                            {cue}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </TableCell>
                   <TableCell className="text-center tabular-nums">{lore.importance}</TableCell>
                   <TableCell className="text-center tabular-nums">{lore.seen_count}</TableCell>
                   <TableCell className="text-muted-foreground whitespace-nowrap tabular-nums">

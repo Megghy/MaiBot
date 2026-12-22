@@ -3,7 +3,7 @@ import { DAY_MINUTES, formatTimelineMinute, formatTalkTimeRange, getTimelineSegm
 /**
  * 麦麦聊天页的聊天流设置弹窗。
  *
- * 弹窗内展示 Session 基本信息、适配器规则、群聊频率或私聊暂停开关、聊天 Prompt 与学习配置，
+ * 弹窗内展示 Session 基本信息、适配器规则、群聊频率或私聊暂停开关、聊天 Prompt，
  * 并提供删除聊天流的严肃确认入口。
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -22,7 +22,6 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogBody,
@@ -49,33 +48,16 @@ import {
   getAdapterPolicyDefaults,
   getChatStreamDetail,
   updateChatStreamAdapterPolicy,
-  updateChatStreamLearning,
   updateChatStreamPrivateReplyPause,
   updateChatStreamTalkFrequency,
   upsertChatStreamPrompt,
   type ChatAdapterStatus,
-  type ChatConfigRule,
-  type ChatLearningStatus,
   type ChatPromptRule,
   type ChatStreamDetail,
   type ChatStreamDeleteResult,
   type ChatTalkFrequencyRule,
 } from '@/lib/chat-management-api'
 import { cn } from '@/lib/utils'
-
-type LearningKind = 'expression' | 'jargon'
-
-function formatRuleTarget(rule: ChatConfigRule | null): string {
-  if (!rule) {
-    return '未命中显式规则，使用默认行为'
-  }
-  if (rule.is_default) {
-    return '默认规则'
-  }
-  const platform = rule.platform || '*'
-  const itemId = rule.item_id || '*'
-  return `${platform}:${itemId}:${getChatTypeText(rule.type === 'private' ? 'private' : 'group')}`
-}
 
 function StatusBadge({ enabled }: { enabled: boolean }) {
   return (
@@ -85,75 +67,6 @@ function StatusBadge({ enabled }: { enabled: boolean }) {
     >
       {enabled ? '开启' : '关闭'}
     </Badge>
-  )
-}
-
-function ConfigStatusRow({
-  detail,
-  kind,
-  title,
-  status,
-}: {
-  detail: ChatStreamDetail
-  kind: LearningKind
-  title: string
-  status: ChatLearningStatus
-}) {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const updateMutation = useMutation({
-    mutationFn: (payload: { learn: boolean; use: boolean }) =>
-      updateChatStreamLearning(detail.session_id, kind, payload),
-    onSuccess: (nextDetail) => {
-      queryClient.setQueryData(['chat-stream-detail', detail.session_id], nextDetail)
-      void queryClient.invalidateQueries({ queryKey: ['chat-streams'] })
-      toast({ title: `${title}学习配置已保存` })
-    },
-    onError: (error) => {
-      toast({
-        title: `${title}学习配置保存失败`,
-        description: error instanceof Error ? error.message : '请稍后重试',
-        variant: 'destructive',
-      })
-    },
-  })
-  const isSaving = updateMutation.isPending
-
-  const saveStatus = (nextStatus: { learn: boolean; use: boolean }) => {
-    updateMutation.mutate(nextStatus)
-  }
-
-  return (
-    <div className="grid gap-3 rounded-md border p-3 text-sm lg:grid-cols-[5rem_1fr_1fr_minmax(12rem,1.5fr)] lg:items-center">
-      <div className="text-base font-medium">{title}</div>
-      <div className="flex items-center justify-between gap-3 lg:justify-start">
-        <Label className="text-muted-foreground flex items-center gap-2">
-          <Checkbox
-            checked={status.use}
-            disabled={isSaving}
-            onCheckedChange={(checked) =>
-              saveStatus({ use: checked === true, learn: status.learn })
-            }
-          />
-          使用
-        </Label>
-        <StatusBadge enabled={status.use} />
-      </div>
-      <div className="flex items-center justify-between gap-3 lg:justify-start">
-        <Label className="text-muted-foreground flex items-center gap-2">
-          <Checkbox
-            checked={status.learn}
-            disabled={isSaving}
-            onCheckedChange={(checked) => saveStatus({ use: status.use, learn: checked === true })}
-          />
-          学习
-        </Label>
-        <StatusBadge enabled={status.learn} />
-      </div>
-      <div className="text-muted-foreground min-w-0 text-xs">
-        命中规则：<span className="break-all">{formatRuleTarget(status.matched_rule)}</span>
-      </div>
-    </div>
   )
 }
 
@@ -894,29 +807,6 @@ function ChatPromptSection({ detail }: { detail: ChatStreamDetail }) {
   )
 }
 
-function ConfigStatusRows({ detail }: { detail: ChatStreamDetail }) {
-  const configRows = [
-    { kind: 'expression' as const, title: '表达', status: detail.expression },
-    { kind: 'jargon' as const, title: '黑话', status: detail.jargon },
-  ]
-
-  return (
-    <section className="space-y-2">
-      {configRows.map((row) =>
-        row.status ? (
-          <ConfigStatusRow
-            key={row.kind}
-            detail={detail}
-            kind={row.kind}
-            title={row.title}
-            status={row.status}
-          />
-        ) : null
-      )}
-    </section>
-  )
-}
-
 function CompactDetailItem({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="min-w-0 space-y-1">
@@ -1160,7 +1050,6 @@ function ChatDetailContent({
       <ChatAdapterSection detail={detail} />
       {detail.chat_type === 'private' ? <PrivateReplyPauseSection detail={detail} /> : <TalkFrequencySection detail={detail} />}
       <ChatPromptSection detail={detail} />
-      <ConfigStatusRows detail={detail} />
     </div>
   )
 }
@@ -1179,12 +1068,7 @@ function formatDeleteSummary(result: ChatStreamDeleteResult): string {
   }
 
   return visibleItems
-    .map((item) => {
-      if (item.key === 'jargons') {
-        return `${item.label} 删除 ${item.count} 条，解除关联 ${item.unlinked ?? 0} 条`
-      }
-      return `${item.label} ${item.count} 条`
-    })
+    .map((item) => `${item.label} ${item.count} 条`)
     .join('；')
 }
 

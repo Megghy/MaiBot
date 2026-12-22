@@ -8,15 +8,21 @@ import json
 from sqlalchemy.engine import Connection
 
 from src.common.logger import get_logger
-from src.learners.expression_style_utils import (
-    is_prompt_example_expression_style,
-    normalize_expression_style_for_learning,
-)
-
 from .models import MigrationExecutionContext
 from .schema import SQLiteSchemaInspector
 
 logger = get_logger("database_migration")
+
+_PROMPT_EXAMPLE_STYLES = frozenset({"我嘞个xxxx", "对对对", "这么强！"})
+
+
+def normalize_expression_style_for_learning(style: str) -> str:
+    normalized = str(style or "").strip()
+    return normalized[len("使用"):].strip() if normalized.startswith("使用") else normalized
+
+
+def is_prompt_example_expression_style(style: str) -> bool:
+    return normalize_expression_style_for_learning(style) in _PROMPT_EXAMPLE_STYLES
 
 
 def migrate_v31_to_v32(context: MigrationExecutionContext) -> None:

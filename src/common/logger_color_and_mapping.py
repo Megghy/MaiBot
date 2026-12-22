@@ -36,10 +36,6 @@ MODULE_COLORS: Dict[str, Tuple[str, Optional[str], bool]] = {
     "chat_message": ("#00d7ff", None, False),
     "chat_stream": ("#00ffff", None, False),
     "message_storage": ("#0087ff", None, False),
-    "expressor": ("#d75f00", None, False),
-    "expression_utils":("#d75f00", None, False),
-    # jargon相关
-    "jargon": ("#ffd700", None, False),  # 金黄色，突出显示
     # 插件系统
     "plugins": ("#800000", None, False),
     "plugin_api": ("#808000", None, False),
@@ -124,7 +120,6 @@ MODULE_ALIASES = {
     "replyer": "言语",
     "llm_api": "生成API",
     "image": "图片",
-    "expression_vector_index": "表达向量索引",
     "image_cache_cleanup": "图片缓存清理",
     "emoji": "表情包",
     "emoji_cache_cleanup": "表情包缓存清理",
@@ -137,8 +132,6 @@ MODULE_ALIASES = {
     "async_task_manager": "异步任务管理",
     "chat_utils": "聊天工具",
     "local_storage": "本地存储",
-    "expressor": "表达方式",
-    "expression_utils": "表达方式",
     "database_model": "数据库",
     "tool_executor": "工具",
     "plugin_manager": "插件",
@@ -236,9 +229,6 @@ MODULE_ALIASES = {
     "emoji_maisaka_tool": "表情包工具",
     "heartflow": "心流管理",
     "image_receive_compressor": "接收图片压缩",
-    "jargon": "黑话学习",
-    "jargon_data_model": "黑话数据模型",
-    "jargon_learner": "黑话学习器",
     # MaiSaka
     "maisaka_builtin_query_memory": "记忆查询工具",
     "maisaka_builtin_send_emoji": "表情发送工具",
@@ -248,7 +238,6 @@ MODULE_ALIASES = {
     "maisaka_cli_sender": "麦麦命令行发送",
     "maisaka_heuristic_memory": "启发式记忆",
     "maisaka_idle_backoff": "空闲退避",
-    "maisaka_jargon_context": "黑话上下文",
     "maisaka_context_compaction": "上下文压缩",
     "maisaka_monitor": "麦麦监控",
     "maisaka_monitor_message_payload": "监控消息载荷",
@@ -268,7 +257,6 @@ MODULE_ALIASES = {
     "plugin_runtime.host.circuit_breaker": "插件熔断器",
     "plugin_update_compatibility": "插件兼容性检查",
     "maibot_sdk.compat.import_hook": "插件SDK兼容导入",
-    "maisaka_expression_selector": "表达方式选择",
     "plugin.example": "示例插件",
     "plugin.github.sengokucola.statistics-chart-plugin": "统计图表插件",
     "plugin.local.replyer-regex-guard": "回复正则保护插件",

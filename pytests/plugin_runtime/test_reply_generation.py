@@ -19,24 +19,16 @@ from src.plugin_runtime.capabilities.core import RuntimeCoreCapabilityMixin
 @pytest.fixture
 def generation(monkeypatch):
     session = SimpleNamespace(session_id="real-stream", platform="xiaoheihe", account_id="100")
-    runtime = SimpleNamespace(
-        _chat_history=["原有聊天消息"],
-        run_sub_agent=AsyncMock(return_value=SimpleNamespace(content=' {"selected_ids":[12]} ')),
-        enqueue_proactive_task=AsyncMock(),
-    )
     monkeypatch.setattr(chat_manager, "get_existing_session_by_session_id", Mock(return_value=session))
-    monkeypatch.setattr(heartflow_manager, "get_or_create_heartflow_chat", AsyncMock(return_value=runtime))
+    monkeypatch.setattr(heartflow_manager, "get_or_create_heartflow_chat", AsyncMock())
     result = SimpleNamespace(
         completion=SimpleNamespace(response_text=' {"title":"标题","paragraphs":["段一","段二"]} '),
-        error_message="", selected_expression_ids=[12],
+        error_message="",
     )
-    async def generate(**kwargs):
-        assert await kwargs["sub_agent_runner"]("选择表达") == '{"selected_ids":[12]}'
-        return True, result
-    generator = SimpleNamespace(generate_reply_with_context=AsyncMock(side_effect=generate))
+    generator = SimpleNamespace(generate_reply_with_context=AsyncMock(return_value=(True, result)))
     factory = Mock(return_value=generator)
     monkeypatch.setattr(document_generator, "DocumentReplyGenerator", factory)
-    return SimpleNamespace(session=session, runtime=runtime, generator=generator, factory=factory)
+    return SimpleNamespace(session=session, generator=generator, factory=factory)
 
 
 @pytest.mark.asyncio
@@ -52,7 +44,6 @@ async def test_sdk_call_generates_with_real_session_and_preserves_chat(generatio
     )
     assert result == {
         "success": True, "text": '{"title":"标题","paragraphs":["段一","段二"]}',
-        "selected_expression_ids": [12],
     }
     generation.factory.assert_called_once_with(chat_stream=generation.session, request_type="plugin.replyer", model_name="")
     args = generation.generator.generate_reply_with_context.call_args.kwargs
@@ -62,8 +53,7 @@ async def test_sdk_call_generates_with_real_session_and_preserves_chat(generatio
         "reply_reference": "原帖作者、评论者和我的浏览感想", "reply_style": "长回复",
         "_plugin_reply_prompt": "返回标题与分段正文的 JSON",
     }
-    assert generation.runtime._chat_history == ["原有聊天消息"]
-    generation.runtime.enqueue_proactive_task.assert_not_called()
+    heartflow_manager.get_or_create_heartflow_chat.assert_not_called()
 
 
 @pytest.mark.parametrize("args", [

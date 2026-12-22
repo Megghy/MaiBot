@@ -540,8 +540,6 @@ interface StageStatusPanelProps {
 
 interface ChatActiveContext {
   memory: string[]
-  expressions: string[]
-  jargon: { name: string; meaning: string }[]
   tools: string[]
   runtime_active: boolean
   replyer_timestamp: number | null
@@ -584,8 +582,6 @@ function ActiveContextPopover({ sessionId }: { sessionId: string | null }) {
   const sections = context
     ? [
         { title: '上下文状态摘要', items: context.memory, emptyText: '当前上下文尚未进行压缩' },
-        { title: '表达方式', items: context.expressions, emptyText: '最近一次 Replyer 请求中未使用' },
-        { title: '黑话', items: context.jargon.map((entry) => entry.name), emptyText: '当前上下文没有黑话参考' },
         { title: '激活的工具', items: context.tools, emptyText: '当前尚未激活工具' },
       ]
     : []
@@ -606,27 +602,11 @@ function ActiveContextPopover({ sessionId }: { sessionId: string | null }) {
             {sections.map((section) => (
               <section key={section.title}>
                 <h3 className="mb-1 text-xs font-semibold">{section.title} · {section.items.length}</h3>
-                {section.items.length ? section.title === '黑话' ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {section.items.map((item) => (
-                      <Tooltip key={item}>
-                        <TooltipTrigger asChild>
-                          <button type="button" className="bg-muted/50 cursor-help rounded px-2 py-1 text-xs">{item}</button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="z-[70] max-w-sm whitespace-pre-wrap break-words text-xs">
-                          {context.jargon.find((entry) => entry.name === item)?.meaning || '暂无释义'}
-                        </TooltipContent>
-                      </Tooltip>
-                    ))}
-                  </div>
-                ) : section.items.map((item, index) => (
+                {section.items.length ? section.items.map((item, index) => (
                   <pre key={`${section.title}-${index}`} className="bg-muted/50 mb-1 whitespace-pre-wrap break-words rounded p-2 font-sans text-xs">{item}</pre>
                 )) : <p className="text-muted-foreground text-xs">{section.emptyText}</p>}
               </section>
             ))}
-            <p className="text-muted-foreground text-[11px]">
-              表达方式来自最近一次 Replyer 请求：{context.replyer_timestamp ? new Date(context.replyer_timestamp).toLocaleString() : '无记录'}
-            </p>
           </div>
         )}
       </PopoverContent>
@@ -1500,19 +1480,10 @@ function ReplyToolArguments({
   const message = messages?.get(messageId)
   const atTargets = Array.isArray(args.attach_at) ? args.attach_at : []
   const pictures = Array.isArray(args.attach_pic) ? args.attach_pic : []
-  const intentLabels: Record<string, string> = {
-    focus: '表达重点',
-    reply_act: '回复目的',
-    scene: '场景',
-    tone: '语气',
-    prefer: '偏好',
-    avoid: '避免',
-  }
   const handledArguments = new Set([
     'msg_id',
     'attach_at',
     'attach_pic',
-    'expression_intent',
     'reply_reference',
     'reply_style',
     'set_quote',
@@ -1561,26 +1532,6 @@ function ReplyToolArguments({
         )}
         {!tool.status && <ToolFullJsonBlock tool={tool} />}
       </div>
-      {args.expression_intent != null && (
-        <details className="group rounded-md border px-2.5 py-1.5">
-          <summary className="text-muted-foreground flex cursor-pointer list-none items-center gap-1">
-            <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
-            表达倾向
-          </summary>
-          <div className="mt-2 space-y-1 break-words whitespace-pre-wrap">
-            {typeof args.expression_intent === 'object' && !Array.isArray(args.expression_intent)
-              ? Object.entries(args.expression_intent).map(([name, value]) => (
-                  <div key={name}>
-                    <span className="text-muted-foreground">{intentLabels[name] ?? name}：</span>
-                    {Array.isArray(value)
-                      ? value.map(formatToolValue).join('、')
-                      : formatToolValue(value)}
-                  </div>
-                ))
-              : formatToolValue(args.expression_intent)}
-          </div>
-        </details>
-      )}
       {typeof args.reply_reference === 'string' && args.reply_reference.trim() && (
         <ReplyArgumentRow label="回复参考信息">{args.reply_reference}</ReplyArgumentRow>
       )}
@@ -2393,53 +2344,14 @@ function ContextTrimCard({ data, open, onOpenChange }: {
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const trim = data.trim
-  const labels = {
-    pending: '准备学习', running: '正在学习', waiting: '等待学习', completed: '已完成',
-    no_results: '无成果', skipped: '已跳过', cancelled: '已取消', disabled: '未启用', failed: '失败',
-  }
-  const statusVariant = (status: keyof typeof labels) =>
-    status === 'completed' ? 'success' : status === 'failed' ? 'destructive' : 'outline'
   return (
     <TraceRound
       label="上下文裁切"
       time={formatTimestamp(data.timestamp)}
-      summary={trim && <span>裁切 <strong className="tabular-nums">{trim.removed_count}</strong> 条 · 保留 <strong className="tabular-nums">{trim.remaining_count}</strong> 条</span>}
-      metrics={trim && <Badge variant={statusVariant(trim.learning.status)}>{labels[trim.learning.status]}</Badge>}
       open={open}
       onOpenChange={onOpenChange}
     >
-      {!trim && <p className="text-muted-foreground text-xs leading-relaxed">{data.detail}</p>}
-      {trim?.learning.detail && <p className="text-muted-foreground mb-3 text-xs leading-relaxed">{trim.learning.detail}</p>}
-      {trim?.learning.learners.map(learner => (
-        <TraceStep
-          key={learner.name}
-          tone={learner.status === 'completed' ? 'success' : learner.status === 'failed' ? 'error' : learner.status === 'running' ? 'tool' : 'neutral'}
-        >
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-medium">{learner.name}</span>
-            <Badge variant={statusVariant(learner.status)}>{labels[learner.status]}</Badge>
-            <span className="text-muted-foreground">{learner.detail}</span>
-          </div>
-          {learner.contents.length > 0 && (
-            <div className="mt-2 text-xs leading-relaxed">
-              <ul className="list-disc space-y-1 pl-4 marker:text-muted-foreground">
-                {learner.contents.slice(0, 3).map((content, index) => <li key={index} className="break-words">{content}</li>)}
-              </ul>
-              {learner.contents.length > 3 && (
-                <details className="mt-2">
-                  <summary className="text-muted-foreground hover:text-foreground cursor-pointer" data-maisaka-expand>
-                    其余 {learner.contents.length - 3} 条
-                  </summary>
-                  <ul className="mt-2 max-h-48 list-disc space-y-1 overflow-auto pl-4 marker:text-muted-foreground">
-                    {learner.contents.slice(3).map((content, index) => <li key={index} className="break-words">{content}</li>)}
-                  </ul>
-                </details>
-              )}
-            </div>
-          )}
-        </TraceStep>
-      ))}
+      <p className="text-muted-foreground text-xs leading-relaxed">{data.detail}</p>
     </TraceRound>
   )
 }

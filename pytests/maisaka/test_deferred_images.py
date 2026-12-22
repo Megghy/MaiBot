@@ -161,7 +161,7 @@ def test_retro_replyer_resizes_only_retained_images(monkeypatch, limit, mode, qu
     monkeypatch.setattr(service, "_is_replyer_filtered_history_message", lambda message: False)
     monkeypatch.setattr(service, "_select_retro_prompt_name", lambda **kwargs: "test")
     monkeypatch.setattr(service, "_build_personality_prompt", lambda: "persona")
-    monkeypatch.setattr(service, "_build_retro_template_context", lambda **kwargs: {})
+    monkeypatch.setattr(service, "_build_retro_template_context", lambda **kwargs: {"extra_info_block": ""})
     monkeypatch.setattr(service, "_load_prompt", lambda name, **kwargs: kwargs["dialogue_prompt"] + "\nreply", raising=False)
     monkeypatch.setattr(service, "_render_retro_history_line", lambda message, history_by_id: message.visible_text)
     output = BytesIO()

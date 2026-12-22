@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from src.config.config import Config
 from src.config.config_base import ConfigBase, Field
-from src.config.official_configs import ChatConfig, MessageReceiveConfig
+from src.config.official_configs import ChatConfig, ChatMemoryConfig, MessageReceiveConfig
 from src.webui.dependencies import require_auth
 from src.webui.config_schema import ConfigSchemaGenerator
 from src.webui.routers.config import compat_router
@@ -71,6 +71,14 @@ def test_nested_model_schema():
     assert "description" in talk_value
     assert talk_value.get("x-widget") == "slider"
     assert talk_value.get("minValue") == 0
+
+
+def test_chat_memory_schema_exposes_visual_recall_thresholds():
+    schema = ConfigSchemaGenerator.generate_schema(ChatMemoryConfig)
+    fields = {field["name"]: field for field in schema["fields"]}
+
+    assert fields["visual_vector_threshold"]["default"] == 0.72
+    assert fields["visual_rerank_threshold"]["default"] == 0.78
 
 
 

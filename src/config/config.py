@@ -41,8 +41,6 @@ from .official_configs import (
     DebugConfig,
     EmojiConfig,
     ExperimentalConfig,
-    ExpressionConfig,
-    JargonConfig,
     KeywordReactionConfig,
     LogConfig,
     MaimMessageConfig,
@@ -74,8 +72,8 @@ BOT_CONFIG_PATH: Path = (CONFIG_DIR / "bot_config.toml").resolve().absolute()
 MODEL_CONFIG_PATH: Path = (CONFIG_DIR / "model_config.toml").resolve().absolute()
 LEGACY_ENV_PATH: Path = (PROJECT_ROOT / ".env").resolve().absolute()
 MMC_VERSION: str = read_project_version(PROJECT_ROOT)
-CONFIG_VERSION: str = "8.15.68"
-MODEL_CONFIG_VERSION: str = "1.17.25"
+CONFIG_VERSION: str = "8.15.69"
+MODEL_CONFIG_VERSION: str = "1.17.26"
 
 logger = get_logger("config")
 
@@ -132,12 +130,6 @@ class Config(ConfigBase):
 
     visual: VisualConfig = Field(default_factory=VisualConfig)
     """视觉配置类"""
-
-    expression: ExpressionConfig = Field(default_factory=ExpressionConfig)
-    """表达配置类"""
-
-    jargon: JargonConfig = Field(default_factory=JargonConfig)
-    """黑话配置类"""
 
     chat_memory: ChatMemoryConfig = Field(default_factory=ChatMemoryConfig)
     """轻量熟人群聊记忆引擎（ChatMagicContext）配置"""
@@ -794,14 +786,19 @@ def load_config_from_file(
             legacy_config_migration_reasons.append(legacy_migration.reason)
         config_data = legacy_migration.data
     if config_class is Config:
-        legacy_memory_config_removed = config_data.pop("a_memorix", None) is not None
+        legacy_memory_config_removed = any(
+            config_data.pop(section, None) is not None for section in ("a_memorix", "expression", "jargon")
+        )
     hook_result = apply_config_upgrade_hooks(config_data, config_path.name, old_ver, new_ver)
     upgrade_hook_applied = hook_result.migrated
     if hook_result.migrated:
         logger.warning(f"检测到配置升级钩子变更，已应用: {hook_result.reason}")
     config_data = hook_result.data
     if config_class is Config:
-        legacy_memory_config_removed = config_data.pop("a_memorix", None) is not None or legacy_memory_config_removed
+        legacy_memory_config_removed = (
+            any(config_data.pop(section, None) is not None for section in ("a_memorix", "expression", "jargon"))
+            or legacy_memory_config_removed
+        )
     # 保留一份“干净”的原始数据副本，避免第一次 from_dict 过程中对 dict 的就地修改
     original_data: dict[str, Any] = copy.deepcopy(config_data)
     try:

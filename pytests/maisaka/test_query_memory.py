@@ -25,6 +25,8 @@ async def test_query_memory_uses_chat_memory_and_preserves_target_reference(monk
                     "title": "旧梗",
                     "content": "群里聊过的旧梗",
                     "status": "active",
+                    "kind": "slang",
+                    "aliases_json": '["旧称", "另一种称呼"]',
                 }
             ],
         }
@@ -51,7 +53,11 @@ async def test_query_memory_uses_chat_memory_and_preserves_target_reference(monk
 
     assert result["success"] is True
     assert "[群共梗 | group_lore#42]" in result["content"]
+    assert "旧梗（亦称：旧称 / 另一种称呼）" in result["content"]
     assert result["structured_content"]["backend"] == "chat_memory"
+    assert result["structured_content"]["hits"][0]["aliases"] == ["旧称", "另一种称呼"]
+    assert result["structured_content"]["hits"][0]["kind"] == "slang"
+    assert "旧梗（亦称：旧称 / 另一种称呼）" in result["metadata"]["replyer_memory_reference"]
     search.assert_awaited_once_with(
         "session",
         query="旧梗",

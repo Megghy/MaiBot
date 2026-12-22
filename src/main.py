@@ -148,12 +148,8 @@ class MainSystem:
 
         with diagnostic_stage("startup.import_mcp"):
             from src.mcp_module.service import get_mcp_service
-        with diagnostic_stage("startup.import_expression_vector"):
-            from src.services.expression_vector_service import expression_vector_service
 
         get_mcp_service().register_config_reload_callback()
-        with diagnostic_stage("startup.expression_vector_schedule"):
-            expression_vector_service.start()
         with diagnostic_stage("startup.first_background_dispatch"):
             await asyncio.sleep(0)
         # 模板扫描、路径解析和文件读取在线程中完成，避免占住主循环导致 Runner 握手超时。
@@ -318,12 +314,10 @@ async def main() -> None:
         from src.emoji_system.emoji_manager import emoji_manager
         from src.mcp_module.service import get_mcp_service
         from src.plugin_runtime.integration import get_plugin_runtime_manager
-        from src.services.expression_vector_service import expression_vector_service
         from src.maisaka.memory.chat_memory import chat_memory_service
 
         emoji_manager.shutdown()
         await image_manager.shutdown()
-        await expression_vector_service.stop()
         await chat_memory_service.shutdown()
         await get_plugin_runtime_manager().bridge_event("on_stop")
         await get_plugin_runtime_manager().stop()

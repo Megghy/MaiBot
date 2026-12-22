@@ -24,8 +24,6 @@ from src.webui.routers.bot_accounts import router as bot_accounts_router
 from src.webui.routers.config import router as config_router
 from src.webui.routers.data_transfer import router as data_transfer_router
 from src.webui.routers.emoji import router as emoji_router
-from src.webui.routers.expression import router as expression_router
-from src.webui.routers.jargon import router as jargon_router
 from src.webui.routers.chat_memory import router as chat_memory_router
 from src.webui.routers.mcp import router as mcp_router
 from src.webui.routers.model import router as model_router
@@ -37,7 +35,6 @@ from src.webui.routers.search import router as search_router
 from src.webui.routers.self_update import router as self_update_router
 from src.webui.routers.statistics import router as statistics_router
 from src.webui.routers.system import router as system_router
-from src.webui.routers.text_learning import router as text_learning_router
 from src.webui.routers.user_emoji import router as user_emoji_router
 from src.webui.routers.websocket.auth import router as ws_auth_router
 from src.webui.routers.websocket.unified import router as unified_ws_router
@@ -58,11 +55,6 @@ router.include_router(mcp_router)
 router.include_router(statistics_router)
 # 注册人物信息管理路由
 router.include_router(person_router)
-# 注册表达方式管理路由
-router.include_router(expression_router)
-# 注册黑话管理路由
-router.include_router(jargon_router)
-router.include_router(text_learning_router)
 # 注册表情包管理路由
 router.include_router(bot_accounts_router)
 router.include_router(emoji_router)

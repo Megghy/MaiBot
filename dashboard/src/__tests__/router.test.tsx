@@ -46,14 +46,11 @@ vi.mock('@/routes/logs', () => ({
 vi.mock('@/routes/config/bot', () => ({ BotConfigPage: StubPage }))
 vi.mock('@/routes/config/model', () => ({ ModelConfigPage: StubPage }))
 vi.mock('@/routes/config/prompts', () => ({ PromptManagementPage: StubPage }))
-vi.mock('@/routes/resource/learning', () => ({ LearningPage: StubPage }))
-vi.mock('@/routes/resource/expression/index.tsx', () => ({ ExpressionManagementPage: StubPage }))
+vi.mock('@/routes/resource/emoji', () => ({ EmojiManagementPage: StubPage }))
 vi.mock('@/routes/person', () => ({ PersonManagementPage: StubPage }))
-vi.mock('@/routes/resource/jargon/index.tsx', () => ({ JargonManagementPage: StubPage }))
 vi.mock('@/routes/resource/chat-memory', () => ({ ChatMemoryPage: StubPage }))
 vi.mock('@/routes/monitor/index.tsx', () => ({ PlannerMonitorPage: StubPage }))
 vi.mock('@/routes/chat/index', () => ({ ChatPage: StubPage }))
-vi.mock('@/routes/chat-management', () => ({ ChatManagementPage: StubPage }))
 vi.mock('@/routes/chat/embed', () => ({ ChatEmbedPage: StubPage }))
 vi.mock('@/routes/plugins/embed', () => ({ PluginMarketplaceEmbedPage: StubPage }))
 vi.mock('@/routes/plugins/PluginMarketplacePage', () => ({ PluginMarketplacePage: StubPage }))
@@ -84,9 +81,6 @@ const expectedPaths = [
   '/config/model',
   '/config/prompts',
   '/resource/emoji',
-  '/resource/learning',
-  '/resource/expression',
-  '/resource/jargon',
   '/resource/person',
   '/resource/chat-memory',
   '/plugins',
@@ -101,7 +95,6 @@ const expectedPaths = [
   '/logs',
   '/reasoning-process',
   '/planner-monitor',
-  '/chat-management',
   '/chat',
   '/settings',
   '/config/pack-market',

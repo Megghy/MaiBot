@@ -578,9 +578,6 @@ class FocusGroupRuntime:
                 source_messages=messages,
                 deferred_tools_reminder="",
             )
-            jargon = member._reasoning_engine._refresh_jargon_reference_message()
-            if jargon is not None:
-                injected.append(jargon.processed_plain_text)
             if injected:
                 references.append(
                     f'<focus_reference session_id="{escape(sid, quote=True)}">\n'
@@ -867,15 +864,7 @@ class FocusGroupRuntime:
                     f"压缩失败，已丢弃 {len(old)} 个旧片段，保留近期完整轮次并继续运行。"
                 ),
             )
-        for sid, runtime in self.members.items():
-            own = [
-                message
-                for item in old
-                for message in item.messages
-                if isinstance(message, SessionBackedMessage) and message.original_message.session_id == sid
-            ]
-            if own:
-                await runtime._trigger_trimmed_history_learning(own)
+        for runtime in self.members.values():
             # Focus 成员历史只保存本聊天材料；不包含组级模型—工具协议段。
             keep = max(20, runtime._max_context_size * 2)
             if len(runtime._chat_history) > keep:

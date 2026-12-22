@@ -479,15 +479,6 @@ class ModelTaskConfig(ConfigBase):
     )
     """执行文本概括，整理等小任务，是麦麦必须的模型。可以选择速度快的小尺寸模型"""
 
-    learner: TaskConfig = Field(
-        default_factory=TaskConfig,
-        json_schema_extra={
-            "x-widget": "custom",
-            "advanced": True,
-        },
-    )
-    """学习模型配置，用于表达方式学习和黑话学习；留空时用 utils 模型"""
-
     fast_model: TaskConfig = Field(
         default_factory=TaskConfig,
         json_schema_extra={
@@ -495,7 +486,7 @@ class ModelTaskConfig(ConfigBase):
             "advanced": True,
         },
     )
-    """快速模型配置，用于表达方式选择、回复断句等需要快速完成的小任务，建议选择响应快的模型；留空时用 utils 模型"""
+    """快速模型配置，用于回复断句等需要快速完成的小任务，建议选择响应快的模型；留空时用 utils 模型"""
 
     emoji: TaskConfig = Field(
         default_factory=TaskConfig,

@@ -114,7 +114,6 @@ class RetroReplyPromptMixin:
         chat_history: List[LLMContextMessage],
         reply_message: Optional[SessionMessage],
         reply_reason: str,
-        expression_habits: str = "",
         reply_requirements: str = "",
         stream_id: Optional[str] = None,
         think_level: int = 1,
@@ -165,19 +164,12 @@ class RetroReplyPromptMixin:
             reply_message=reply_message,
             reply_reason=reply_reason,
             reply_reference=str((reply_tool_args or {}).get("reply_reference") or ""),
-            expression_habits=expression_habits,
             reply_requirements=reply_requirements,
             extra_info_block=str((reply_tool_args or {}).get("_extra_info_block") or ""),
             tool_facts_block=str((reply_tool_args or {}).get("_tool_facts_block") or ""),
         )
-        reference_text = "".join(
-            str(template_context.get(key) or "")
-            for key in ("extra_info_block", "expression_habits_block")
-        ).strip()
-        if "extra_info_block" in template_context:
-            template_context["extra_info_block"] = ""
-        if "expression_habits_block" in template_context:
-            template_context["expression_habits_block"] = ""
+        reference_text = template_context["extra_info_block"].strip()
+        template_context["extra_info_block"] = ""
 
         plain_dialogue = str(template_context.get("dialogue_prompt") or "")
         dialogue_marker = uuid4().hex
@@ -377,7 +369,6 @@ class RetroReplyPromptMixin:
         reply_message: Optional[SessionMessage],
         reply_reason: str,
         reply_reference: str,
-        expression_habits: str,
         reply_requirements: str,
         extra_info_block: str = "",
         tool_facts_block: str = "",
@@ -396,9 +387,6 @@ class RetroReplyPromptMixin:
             "bot_name": global_config.bot.nickname,
             "sender_name": self._build_retro_sender_name(chat_history, reply_message),
             "reply_style": reply_style,
-            # 复古回复器对齐训练分布：表达习惯参考块在训练数据中仅 bdpan 源少量出现，
-            # 线上动态注入会把回复带向套用句式模板、变书面。retro 路径跳过该块。
-            "expression_habits_block": "",
             "extra_info_block": "\n\n".join(
                 part for part in (self._build_retro_extra_info_block(merged_extra), tool_facts_block.strip()) if part
             ),

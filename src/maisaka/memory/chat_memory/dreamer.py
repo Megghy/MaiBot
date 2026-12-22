@@ -18,7 +18,28 @@ from .prompts import (
     request_json,
     response_items,
 )
-from .store import ChatMemoryStore, MemoryKey, RowData
+from .store import (
+    ChatMemoryStore,
+    MemoryKey,
+    RowData,
+    build_canonical_lore_document,
+    clean_lore_tags,
+    normalize_lore_key,
+    resolve_lore_rows,
+)
+
+_LORE_REVIEW_FIELDS = (
+    "title",
+    "canonical_key",
+    "content",
+    "kind",
+    "aliases_json",
+    "visual_cues_json",
+    "usage_example",
+    "importance",
+    "confidence",
+    "needs_review",
+)
 
 
 @dataclass(slots=True)
@@ -31,20 +52,15 @@ class DreamBatch:
     operations: list[RowData]
 
 
-def _memory_values(batch: DreamBatch, operation: RowData, old: RowData, sources: list[RowData]) -> RowData:
+def _person_values(operation: RowData, old: RowData, sources: list[RowData]) -> RowData:
     content = clean_text(operation.get("content"))
-    if batch.target_type == "person_memory":
-        category = clean_text(operation.get("category", old.get("category"))).upper()
-        if category not in ("CORE", "BANTER") or not content:
-            return {}
-        joke = content.endswith("[梗]") or any(row["tone_tag"] != "fact" for row in sources)
-        if category == "BANTER" and joke:
-            content = content.removesuffix("[梗]").rstrip()[:53] + "[梗]"
-        return dict(category=category, content=content[: 48 if category == "CORE" else 56])
-    title = clean_text(operation.get("title", old.get("title")))
-    if content and title:
-        return dict(title=title[:48], content=content[:64])
-    return {}
+    category = clean_text(operation.get("category", old.get("category"))).upper()
+    if category not in ("CORE", "BANTER") or not content:
+        return {}
+    joke = content.endswith("[梗]") or any(row["tone_tag"] != "fact" for row in sources)
+    if category == "BANTER" and joke:
+        content = content.removesuffix("[梗]").rstrip()[:53] + "[梗]"
+    return dict(category=category, content=content[: 48 if category == "CORE" else 56])
 
 
 def _provenance(old: RowData, sources: list[RowData]) -> str:
@@ -52,17 +68,95 @@ def _provenance(old: RowData, sources: list[RowData]) -> str:
     return json.dumps(list(dict.fromkeys([*ids, *(row["source_compartment_id"] for row in sources)])))
 
 
-def _observation_values(batch: DreamBatch, old: RowData, sources: list[RowData]) -> RowData:
+def _person_observations(old: RowData, sources: list[RowData]) -> RowData:
     timestamps = [row["observed_at"] for row in sources]
     if old:
         timestamps.append(old["last_seen_at"])
-    values = dict(seen_count=old.get("seen_count", 0) + len(sources), last_seen_at=max(timestamps))
-    if batch.target_type == "person_memory":
-        latest = max(sources, key=lambda row: (row["observed_at"], row["id"]))
-        values.update(person_name=latest["person_name"], provenance_json=_provenance(old, sources))
-        if not old:
-            values.update(person_id=latest["person_id"], first_seen_at=min(timestamps))
+    latest = max(sources, key=lambda row: (row["observed_at"], row["id"]))
+    values = dict(
+        seen_count=old.get("seen_count", 0) + len(sources),
+        last_seen_at=max(timestamps),
+        person_name=latest["person_name"],
+        provenance_json=_provenance(old, sources),
+    )
+    if not old:
+        values.update(person_id=latest["person_id"], first_seen_at=min(timestamps))
     return values
+
+
+def _lore_payload(row: RowData) -> RowData:
+    fields = ("id", "title", "content", "kind", "usage_example", "importance", "confidence", "status", "needs_review")
+    return {
+        **{field: row[field] for field in fields if field in row},
+        "aliases": json.loads(row["aliases_json"]),
+        "visual_cues": json.loads(row["visual_cues_json"]),
+    }
+
+
+def _operation_ids(operation: RowData, field: str) -> tuple[int, ...]:
+    ids = operation.get(field)
+    if not isinstance(ids, list):
+        return ()
+    return tuple(dict.fromkeys(row_id for row_id in ids if type(row_id) is int))
+
+
+def _lore_labels(labels: list[str], *, excluding: str = "", limit: int = 8, max_len: int = 32) -> str:
+    cleaned = [clean_text(value) for value in labels]
+    return json.dumps(
+        clean_lore_tags(
+            [label for label in cleaned if normalize_lore_key(label) != excluding], limit=limit, max_len=max_len
+        ),
+        ensure_ascii=False,
+    )
+
+
+def _lore_values(operation: RowData, reference: RowData, merged: list[RowData]) -> RowData:
+    title = clean_text(operation.get("title", reference["title"]))[:48]
+    canonical_key = normalize_lore_key(title)
+    content = clean_text(operation.get("content"))[:96]
+    kind = clean_text(operation.get("kind", reference["kind"])).lower()
+    if not canonical_key or not content or kind not in ("slang", "meme", "gag"):
+        return {}
+    labels = {
+        name: operation[name] if name in operation else [
+            label for row in (reference, *merged) for label in json.loads(row[f"{name}_json"])
+        ]
+        for name in ("aliases", "visual_cues")
+    }
+    confidence = operation.get("confidence", reference["confidence"])
+    if not all(isinstance(items, list) for items in labels.values()):
+        return {}
+    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        return {}
+    old_titles = [row["title"] for row in merged]
+    if merged:
+        old_titles.append(reference["title"])
+    return dict(
+        title=title,
+        canonical_key=canonical_key,
+        content=content,
+        kind=kind,
+        aliases_json=_lore_labels(
+            [*old_titles, *labels["aliases"]], excluding=canonical_key, limit=8 + len(old_titles), max_len=48
+        ),
+        visual_cues_json=_lore_labels(labels["visual_cues"]),
+        usage_example=clean_text(operation.get("usage_example", reference["usage_example"]))[:120],
+        confidence=confidence,
+        importance=importance(operation.get("importance"), reference["importance"]),
+    )
+
+
+def _lore_observations(existing: list[RowData], candidates: list[RowData]) -> RowData:
+    timestamps = [row["last_seen_at"] for row in existing] + [row["observed_at"] for row in candidates]
+    provenance = dict.fromkeys(
+        [source_id for row in existing for source_id in json.loads(row["provenance_json"])]
+        + [row["source_compartment_id"] for row in candidates]
+    )
+    return dict(
+        seen_count=sum(row["seen_count"] for row in existing) + len(candidates),
+        last_seen_at=max(timestamps),
+        provenance_json=json.dumps(list(provenance)),
+    )
 
 
 class Dreamer:
@@ -87,7 +181,7 @@ class Dreamer:
                     existing,
                 )
             )
-        if lore[0]:
+        if lore[0] or any(row["needs_review"] for row in lore[1]):
             result.append(
                 await self._plan(
                     session_id,
@@ -118,7 +212,9 @@ class Dreamer:
     def _matched_archived_lore(
         self, session_id: str, candidates: list[RowData], active_ids: set[int], limit: int = 5
     ) -> list[RowData]:
-        query = " ".join(f"{row.get('title', '')} {row.get('content', '')}" for row in candidates)
+        query = " ".join(
+            " ".join((row["title"], row["content"], *json.loads(row["aliases_json"]))) for row in candidates
+        )
         if not query.strip():
             return []
         return self.store.search_archived_fts(
@@ -154,7 +250,10 @@ class Dreamer:
             map(
                 dict,
                 self.store.rows(
-                    "SELECT * FROM group_lore WHERE session_id = ? AND status = 'active' ORDER BY id", (session_id,)
+                    "SELECT * FROM group_lore WHERE session_id = ? "
+                    "AND (status = 'active' OR (status = 'archived' AND needs_review = 1)) "
+                    "ORDER BY needs_review DESC, id",
+                    (session_id,),
                 ),
             )
         )
@@ -164,9 +263,10 @@ class Dreamer:
             active_ids = {row["id"] for row in active_rows}
             archived_hits = self._matched_archived_person(session_id, uid, rows, active_ids)
             person_batches.append((rows, [*active_rows, *archived_hits]))
-        if lore:
-            active_lore_ids = {row["id"] for row in group}
-            group = [*group, *self._matched_archived_lore(session_id, lore, active_lore_ids)]
+        review_rows = [row for row in group if row["needs_review"]]
+        if lore or review_rows:
+            existing_ids = {row["id"] for row in group}
+            group.extend(self._matched_archived_lore(session_id, [*lore, *review_rows], existing_ids))
         return person_batches, (lore, group)
 
     async def _plan(
@@ -179,12 +279,15 @@ class Dreamer:
         candidates: list[RowData],
         existing: list[RowData],
     ) -> DreamBatch:
+        payload = {"candidates": candidates, "existing": existing}
+        if target_type == "group_lore":
+            payload = {key: [_lore_payload(row) for row in rows] for key, rows in payload.items()}
         response = await request_json(
             self.cfg.dreamer_task_name,
             "chat_memory_dreamer",
             session_id,
             prompt,
-            {"candidates": candidates, "existing": existing},
+            payload,
         )
         return DreamBatch(
             memory_table,
@@ -195,7 +298,7 @@ class Dreamer:
             list(response_items(response, "operations")),
         )
 
-    def _apply_operation(
+    def _apply_person_operation(
         self,
         db: sqlite3.Connection,
         session_id: str,
@@ -217,13 +320,13 @@ class Dreamer:
             return "", None
         values: RowData = {}
         if action != "KEEP":
-            values = _memory_values(batch, operation, old, list(pending.values()))
+            values = _person_values(operation, old, list(pending.values()))
             if not values:
                 return "", None
             values["importance"] = importance(operation.get("importance"), old.get("importance", 60))
         if action != "ADD" and old["status"] == "archived":
             values["status"] = "active"
-        values.update(_observation_values(batch, old, list(pending.values())), updated_at=now)
+        values.update(_person_observations(old, list(pending.values())), updated_at=now)
         if action == "ADD":
             target_id = self.store.insert(db, batch.memory_table, dict(session_id=session_id, **values))
         else:
@@ -233,7 +336,7 @@ class Dreamer:
         key = (batch.target_type, target_id)
         return {"ADD": "added", "UPDATE": "updated", "KEEP": "kept"}[action], key
 
-    def _apply_batch(
+    def _apply_person_batch(
         self,
         db: sqlite3.Connection,
         session_id: str,
@@ -245,32 +348,19 @@ class Dreamer:
             return []
         candidate_ids = tuple(batch.candidates)
         binds = ", ".join("?" for _ in candidate_ids)
-        live_candidates: set[int] = set()
-        if batch.target_type == "person_memory":
-            for row in db.execute(
-                f"SELECT id, person_name FROM {batch.candidate_table} "
-                f"WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
-                (session_id, *candidate_ids),
-            ).fetchall():
-                cid = row[0]
-                live_candidates.add(cid)
-                batch.candidates[cid]["person_name"] = row[1]
-        else:
-            live_candidates = {
-                row[0]
-                for row in db.execute(
-                    f"SELECT id FROM {batch.candidate_table} WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
-                    (session_id, *candidate_ids),
-                ).fetchall()
-            }
+        live_candidates = set()
+        for row in db.execute(
+            f"SELECT id, person_name FROM {batch.candidate_table} "
+            f"WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
+            (session_id, *candidate_ids),
+        ):
+            cid = row["id"]
+            live_candidates.add(cid)
+            batch.candidates[cid]["person_name"] = row["person_name"]
         if not live_candidates:
             return []
-        if batch.target_type == "person_memory":
-            latest = max(
-                (batch.candidates[cid] for cid in live_candidates),
-                key=lambda row: (row["observed_at"], row["id"]),
-            )
-            self.store.sync_person_name_in_tx(db, session_id, latest["person_id"], latest["person_name"])
+        latest = max((batch.candidates[cid] for cid in live_candidates), key=lambda row: (row["observed_at"], row["id"]))
+        self.store.sync_person_name_in_tx(db, session_id, latest["person_id"], latest["person_name"])
         if batch.existing:
             existing_ids = tuple(batch.existing)
             existing_binds = ", ".join("?" for _ in existing_ids)
@@ -292,17 +382,12 @@ class Dreamer:
         statuses = {}
         changed = []
         for operation in batch.operations:
-            ids = operation.get("candidate_ids")
-            pending = (
-                {
-                    cid: batch.candidates[cid]
-                    for cid in ids
-                    if type(cid) is int and cid in live_candidates and cid not in statuses
-                }
-                if isinstance(ids, list)
-                else {}
-            )
-            outcome, key = self._apply_operation(db, session_id, batch, operation, pending, now)
+            pending = {
+                cid: batch.candidates[cid]
+                for cid in _operation_ids(operation, "candidate_ids")
+                if cid in live_candidates and cid not in statuses
+            }
+            outcome, key = self._apply_person_operation(db, session_id, batch, operation, pending, now)
             if outcome:
                 stats[outcome] += 1
             if key is not None:
@@ -316,15 +401,155 @@ class Dreamer:
             stats[status] += 1
         return changed
 
+    def _add_lore(
+        self, db: sqlite3.Connection, session_id: str, operation: RowData, pending: list[RowData], now: str
+    ) -> tuple[str, MemoryKey | None]:
+        if not pending or not (values := _lore_values(operation, pending[-1], [])):
+            return "", None
+        matches = resolve_lore_rows(db, session_id, values)
+        if len(matches) > 1 or (matches and matches[0]["status"] == "forgotten"):
+            return "", None
+        if matches:
+            old = dict(matches[0])
+            observations = _lore_observations([old], pending)
+            self.store.update(db, "group_lore", old["id"], dict(**observations, status="active", updated_at=now))
+            return "kept", None
+        values.update(_lore_observations([], pending), updated_at=now)
+        row_id = self.store.insert(db, "group_lore", dict(session_id=session_id, **values))
+        return "added", ("group_lore", row_id)
+
+    def _review_lore(
+        self,
+        db: sqlite3.Connection,
+        session_id: str,
+        operation: RowData,
+        action: str,
+        old: RowData,
+        merged: list[RowData],
+        pending: list[RowData],
+        now: str,
+    ) -> tuple[str, MemoryKey | None]:
+        row_id = old["id"]
+        values = dict(needs_review=0, updated_at=now)
+        if action == "ARCHIVE" and old["status"] == "active":
+            self.store.update(db, "group_lore", row_id, dict(**values, status="archived"))
+            return "archived", None
+        if action not in ("UPDATE", "KEEP", "MERGE"):
+            return "", None
+        if not pending and not any(row["needs_review"] for row in (old, *merged)):
+            return "", None
+        if action != "KEEP":
+            fields = _lore_values(operation, old, merged)
+            if not fields:
+                return "", None
+            retained_ids = {row_id, *(row["id"] for row in merged)}
+            if any(row["id"] not in retained_ids for row in resolve_lore_rows(db, session_id, fields)):
+                if fields["canonical_key"] != normalize_lore_key(old["title"]):
+                    return "", None
+                fields["canonical_key"] = old["canonical_key"]
+            values.update(fields)
+        values.update(_lore_observations([old, *merged], pending))
+        if pending or any(row["status"] == "active" for row in merged):
+            values["status"] = "active"
+        for row in merged:
+            key = ("group_lore", row["id"])
+            db.execute("DELETE FROM memory_fts WHERE target_type = ? AND target_id = ?", key)
+            db.execute("DELETE FROM memory_embeddings WHERE target_type = ? AND target_id = ?", key)
+            db.execute("DELETE FROM group_lore WHERE id = ?", (row["id"],))
+        self.store.update(db, "group_lore", row_id, values)
+        changed = build_canonical_lore_document(old) != build_canonical_lore_document({**old, **values})
+        return {"UPDATE": "updated", "KEEP": "kept", "MERGE": "merged"}[action], (
+            ("group_lore", row_id) if changed else None
+        )
+
+    def _apply_lore_batch(
+        self, db: sqlite3.Connection, session_id: str, batch: DreamBatch, now: str, stats: dict[str, int]
+    ) -> list[MemoryKey]:
+        candidates = {
+            row["id"]: dict(row)
+            for row in db.execute("SELECT * FROM lore_candidates WHERE session_id = ? AND status = 'pending'", (session_id,))
+            if row["id"] in batch.candidates
+        }
+        # Recalling a lore entry may update its observations while Dreamer is planning.
+        # Only edits to the reviewed content invalidate the plan.
+        existing = {
+            row["id"]: dict(row)
+            for row in db.execute(
+                "SELECT * FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived')", (session_id,)
+            )
+            if row["id"] in batch.existing
+            and all(row[field] == batch.existing[row["id"]][field] for field in _LORE_REVIEW_FIELDS)
+        }
+        if not candidates and not any(row["needs_review"] for row in existing.values()):
+            return []
+        statuses: dict[int, str] = {}
+        changed: list[MemoryKey] = []
+        invalidated = batch.existing.keys() - existing.keys()
+        for operation in batch.operations:
+            action = clean_text(operation.get("action")).upper()
+            candidate_ids = _operation_ids(operation, "candidate_ids")
+            available = [cid for cid in candidate_ids if cid in candidates and cid not in statuses]
+            pending = [candidates[cid] for cid in available]
+            target_id = operation.get("target_id")
+            source_ids = _operation_ids(operation, "source_ids") if action == "MERGE" else ()
+            if action == "DROP":
+                statuses.update(dict.fromkeys(available, "dropped"))
+                continue
+            if any(cid not in candidates for cid in candidate_ids if cid in batch.candidates):
+                statuses.update(dict.fromkeys(available, "pending"))
+                continue
+            if candidate_ids and not available:
+                continue
+            referenced = {target_id, *source_ids} if type(target_id) is int else set(source_ids)
+            if referenced & invalidated:
+                statuses.update(dict.fromkeys(available, "pending"))
+                continue
+            if action == "ADD":
+                outcome, key = self._add_lore(db, session_id, operation, pending, now)
+            elif type(target_id) is int and target_id in existing and (
+                action != "MERGE" or (source_ids and all(sid != target_id and sid in existing for sid in source_ids))
+            ):
+                # Earlier ADD operations may have observed the same entry through an alias.
+                old = dict(db.execute("SELECT * FROM group_lore WHERE id = ?", (target_id,)).fetchone())
+                merged = [
+                    dict(db.execute("SELECT * FROM group_lore WHERE id = ?", (source_id,)).fetchone())
+                    for source_id in source_ids
+                ]
+                outcome, key = self._review_lore(
+                    db, session_id, operation, action, old, merged, pending, now
+                )
+                if outcome:
+                    for source_id in source_ids:
+                        del existing[source_id]
+            else:
+                continue
+            if outcome:
+                stats[outcome] += 1
+                if outcome != "archived":
+                    statuses.update(dict.fromkeys(available, "promoted"))
+            if key is not None:
+                changed.append(key)
+        final = [(statuses.get(cid, "dropped"), cid) for cid in candidates if statuses.get(cid) != "pending"]
+        db.executemany("UPDATE lore_candidates SET status = ? WHERE id = ?", final)
+        for status, _ in final:
+            stats[status] += 1
+        return changed
+
     def _commit(self, session_id: str, batches: list[DreamBatch], stats: dict[str, int]) -> list[tuple[MemoryKey, str]]:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.store.transaction() as db:
-            keys = [key for batch in batches for key in self._apply_batch(db, session_id, batch, now, stats)]
+            keys = []
+            for batch in batches:
+                apply = self._apply_lore_batch if batch.target_type == "group_lore" else self._apply_person_batch
+                keys.extend(apply(db, session_id, batch, now, stats))
             stats["archived"] += self.store.enforce_caps(
                 db, session_id, self.cfg.max_core_per_person, self.cfg.max_banter_per_person, self.cfg.max_group_lore
             )
-            rows = self.store.memories(session_id, list(dict.fromkeys(keys)))
-            items = [(key, f"{row['title']} {row['content']}") for key, row in rows.items()]
+            rows = self.store.memory_details(session_id, list(dict.fromkeys(keys)))
+            items = [
+                (key, build_canonical_lore_document(row) if key[0] == "group_lore" else f"{row['title']} {row['content']}")
+                for key, row in rows.items()
+            ]
             for key, text in items:
                 self.store.reindex_text(db, key, session_id, text)
             db.execute(
@@ -338,7 +563,7 @@ class Dreamer:
 
     async def run(self, session_id: str) -> dict[str, int]:
         batches = await self._collect(session_id)
-        stats = dict.fromkeys(("added", "updated", "kept", "archived", "promoted", "dropped"), 0)
+        stats = dict.fromkeys(("added", "updated", "kept", "archived", "merged", "promoted", "dropped"), 0)
         items = await asyncio.to_thread(self._commit, session_id, batches, stats)
         missing = await asyncio.to_thread(self.store.missing_embedding_items, session_id)
         to_index = list(dict.fromkeys([*items, *missing]))

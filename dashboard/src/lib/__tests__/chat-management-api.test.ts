@@ -12,7 +12,6 @@ import {
   resolveChatTarget,
   resolveChatTargets,
   updateChatStreamAdapterPolicy,
-  updateChatStreamLearning,
   updateChatStreamTalkFrequency,
   upsertChatStreamPrompt,
 } from '../chat-management-api'
@@ -197,28 +196,6 @@ describe('deleteChatStreamTalkFrequency', () => {
     deleteMock.mockResolvedValue({ success: true })
 
     await expect(deleteChatStreamTalkFrequency('s1', '9:00')).rejects.toThrow('聊天流详情为空')
-  })
-})
-
-describe('updateChatStreamLearning', () => {
-  it('按 kind 拼接学习配置路径并提交开关状态', async () => {
-    putMock.mockResolvedValue({ success: true, detail: detailStub })
-
-    await expect(
-      updateChatStreamLearning('s1', 'jargon', { use: true, learn: false })
-    ).resolves.toBe(detailStub)
-    expect(putMock).toHaveBeenCalledWith('/api/chat/sessions/s1/learning/jargon', {
-      body: { use: true, learn: false },
-      errorMessage: '保存学习配置失败',
-    })
-  })
-
-  it('后端未返回 detail 时抛出「聊天流详情为空」', async () => {
-    putMock.mockResolvedValue({ success: true })
-
-    await expect(
-      updateChatStreamLearning('s1', 'expression', { use: true, learn: true })
-    ).rejects.toThrow('聊天流详情为空')
   })
 })
 

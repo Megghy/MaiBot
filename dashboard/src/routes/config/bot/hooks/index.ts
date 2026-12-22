@@ -8,12 +8,8 @@ export {
   BotPlatformAccountsHook,
   ChatPromptsHook,
   ChatTalkValueRulesHook,
-  ExpressionGroupsHook,
-  ExpressionLearningListHook,
   FocusGroupsHook,
   FocusWhitelistHook,
-  JargonGroupsHook,
-  JargonLearningListHook,
   KeywordRulesHook,
   HiddenFieldHook,
   MCPRootItemsHook,
@@ -22,4 +18,3 @@ export {
   PrivateReplyPauseRulesHook,
   RegexRulesHook,
 } from './complexFieldHooks'
-export { LearningBlacklistHook } from './LearningBlacklistHook'

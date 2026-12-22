@@ -107,6 +107,7 @@ def test_request_history_excludes_internal_messages(monkeypatch, retro: bool, vi
         monkeypatch.setattr(generator, "_select_retro_prompt_name", lambda **kwargs: "test")
         monkeypatch.setattr(generator, "_build_personality_prompt", lambda: "测试人设")
         monkeypatch.setattr(generator, "_build_retro_template_context", lambda **kwargs: {
+            "extra_info_block": "",
             "dialogue_prompt": "\n".join(message.processed_plain_text for message in kwargs["chat_history"]),
         })
         monkeypatch.setattr(generator, "_load_prompt", lambda name, **kwargs: kwargs["dialogue_prompt"], raising=False)
@@ -170,7 +171,6 @@ def test_retro_request_splits_reference_dialogue_and_instruction_blocks(monkeypa
         "_build_retro_template_context",
         lambda **kwargs: {
             "extra_info_block": "【关联长期记忆】\n测试记忆内容\n",
-            "expression_habits_block": "",
             "dialogue_prompt": "\n".join(msg.processed_plain_text for msg in kwargs["chat_history"]),
         },
     )
@@ -178,7 +178,7 @@ def test_retro_request_splits_reference_dialogue_and_instruction_blocks(monkeypa
         generator,
         "_load_prompt",
         lambda name, **kwargs: (
-            f"{kwargs['extra_info_block']}{kwargs['expression_habits_block']}\n\n"
+            f"{kwargs['extra_info_block']}\n\n"
             f"你正在qq群里聊天:\n当前时间：12:00:00\n{kwargs['dialogue_prompt']}\n\n"
             "现在用户说的：真实用户发言 引起了你的注意。\n把握当前语境直接接话。\n现在，你说："
         ),
@@ -235,7 +235,6 @@ def test_replyer_time_blocks_include_weekday_and_period(monkeypatch) -> None:
         reply_message=None,
         reply_reason="",
         reply_reference="",
-        expression_habits="",
         reply_requirements="",
     )
     assert retro_ctx["time_block"] == "当前时间：2026-11-13 17:04:39（星期五，傍晚）"

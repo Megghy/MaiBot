@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, List, Tuple
 import asyncio
 import json
 import re
@@ -15,13 +16,24 @@ from src.config.official_configs import ChatMemoryConfig
 from src.services.bot_account_service import is_bot_self
 from src.services.embedding_service import EmbeddingServiceClient
 
-from .historian import MEDIA_PLACEHOLDER_RE, message_timestamp
+from .historian import message_timestamp, split_media_text
 from .prompts import clean_text
 from .reranker import DashScopeReranker
-from .store import ChatMemoryStore, MemoryKey, memory_age_days, normalize_vector
+from .store import (
+    ChatMemoryStore,
+    MemoryKey,
+    RowData,
+    build_canonical_lore_document,
+    memory_age_days,
+    normalize_lore_key,
+    normalize_vector,
+)
 
 logger = get_logger("chat_memory")
 CHAT_MEMORY_RECALL_MARKER = "【关联记忆与梗点-内部参考】"
+_LORE_REFERENCE_MARKER = (
+    "【群梗与黑话词义参考（仅供听懂群友用词或认出梗图，顺其自然接话，勿主动堆砌黑话或强行科普梗义）】"
+)
 TRIVIAL_INPUT_RE = re.compile(
     r"(?:(?>哈+|嘿+|呵+|嘻+|嗯+|啊+|哦+|喔+|233+|lol|lmao|"
     r"早安|晚安|午安|早上好|晚上好|大家好|你好|在吗|在么|收到|确实|真的假的|"
@@ -31,12 +43,13 @@ TRIVIAL_INPUT_RE = re.compile(
 )
 _MENTION_RE = re.compile(r"[@＠][^\s，。！？、；：,.!?;:：@\[\]]+")
 _VISIBLE_CHARS_RE = re.compile(r"[\W_]+")
-_TAGS = {"person_memory": "[熟人梗/细节]", "group_lore": "[群共梗]", "compartment": "[历史片段]"}
-_ARCHIVED_TAGS = {"person_memory": "[过往旧梗]", "group_lore": "[过往群梗]"}
+_TAGS = {"person_memory": "[熟人梗/细节]", "compartment": "[历史片段]"}
 _COMPARTMENT_GRACE_DAYS = 30.0
 _COMPARTMENT_DECAY_PER_DAY = 0.001
 _COMPARTMENT_MAX_PENALTY = 0.06
 _ARCHIVED_VECTOR_MARGIN = 0.08
+_EXACT_LORE_LIMIT = 2
+_GENERIC_VISUAL_RE = re.compile(r"(?:梗图|动漫|搞笑|表情|图片|人物|动物|文字|截图|配字)+")
 
 
 def _compartment_age_penalty(ref_ts: str | None, now: datetime) -> float:
@@ -46,13 +59,13 @@ def _compartment_age_penalty(ref_ts: str | None, now: datetime) -> float:
     return min(_COMPARTMENT_MAX_PENALTY, (age_days - _COMPARTMENT_GRACE_DAYS) * _COMPARTMENT_DECAY_PER_DAY)
 
 
-def _query_text(message: Any) -> str:
-    text = MEDIA_PLACEHOLDER_RE.sub("", clean_text(message.processed_plain_text))
+def _query_text(message: Any) -> Tuple[str, List[str]]:
+    text, descriptions = split_media_text(clean_text(message.processed_plain_text))
     for component in getattr(getattr(message, "raw_message", None), "components", ()):
         if isinstance(component, AtComponent):
             label = component.target_user_cardname or component.target_user_nickname or component.target_user_id
             text = text.replace(f"@{label}", " ")
-    return " ".join(_MENTION_RE.sub(" ", text).split())
+    return " ".join(_MENTION_RE.sub(" ", text).split()), descriptions
 
 
 def _is_trivial(text: str) -> bool:
@@ -60,28 +73,49 @@ def _is_trivial(text: str) -> bool:
     return len(meaningful) < 4 or TRIVIAL_INPUT_RE.fullmatch(meaningful) is not None
 
 
-def _message_texts(messages: Sequence[Any]) -> list[tuple[float, str]]:
+def _message_texts(messages: Sequence[Any]) -> List[Tuple[float, str, Tuple[str, ...]]]:
     results = []
     for message in messages:
         uid = str(message.message_info.user_info.user_id)
-        if (text := _query_text(message)) and not is_bot_self(message.platform, uid):
-            results.append((message_timestamp(message.timestamp), text))
+        if is_bot_self(message.platform, uid):
+            continue
+        text, descriptions = _query_text(message)
+        if text or descriptions:
+            results.append((message_timestamp(message.timestamp), text, tuple(descriptions)))
     return sorted(dict.fromkeys(results), key=lambda item: item[0], reverse=True)
+
+
+@dataclass(frozen=True, slots=True)
+class _FocusQuery:
+    query: str
+    texts: Tuple[str, ...]
+    descriptions: Tuple[str, ...]
+
+    @property
+    def visual_only(self) -> bool:
+        return bool(self.descriptions and not self.texts)
+
+
+def _build_focus_query(
+    anchor_message: Any | None, source_messages: Sequence[Any], recent_messages: Sequence[Any]
+) -> _FocusQuery:
+    focus = _message_texts([anchor_message, *source_messages] if anchor_message is not None else source_messages)
+    texts = tuple(dict.fromkeys(text for _, text, _ in focus if _VISIBLE_CHARS_RE.sub("", text)))
+    descriptions = tuple(dict.fromkeys(description for _, _, items in focus for description in items))
+    query = " ".join(dict.fromkeys((*texts, *descriptions)))
+    meaningful = _VISIBLE_CHARS_RE.sub("", query)
+    if texts and len(meaningful) < 12 and TRIVIAL_INPUT_RE.fullmatch(meaningful) is None:
+        oldest_focus = focus[-1][0]
+        preceding = [text for ts, text, _ in _message_texts(recent_messages) if ts < oldest_focus and text]
+        query = " ".join(list(dict.fromkeys([query, *preceding]))[:3])
+    return _FocusQuery(query[:240], texts, descriptions)
 
 
 def build_focus_query(
     anchor_message: Any | None, source_messages: Sequence[Any], recent_messages: Sequence[Any]
 ) -> str:
-    focus = _message_texts([anchor_message, *source_messages] if anchor_message is not None else source_messages)
-    query = " ".join(dict.fromkeys(text for _, text in focus))
-    if _is_trivial(query):
-        return ""
-    meaningful = _VISIBLE_CHARS_RE.sub("", query)
-    if len(meaningful) < 12:
-        oldest_focus = focus[-1][0]
-        preceding = [text for ts, text in _message_texts(recent_messages) if ts < oldest_focus]
-        query = " ".join(list(dict.fromkeys([query, *preceding]))[:3])
-    return query[:240]
+    focus = _build_focus_query(anchor_message, source_messages, recent_messages)
+    return "" if _is_trivial(focus.query) else focus.query
 
 
 def reciprocal_rank_fusion(*rankings: Sequence[MemoryKey]) -> list[MemoryKey]:
@@ -92,12 +126,57 @@ def reciprocal_rank_fusion(*rankings: Sequence[MemoryKey]) -> list[MemoryKey]:
     return sorted(scores, key=scores.__getitem__, reverse=True)
 
 
+def _rerank_document(key: MemoryKey, row: RowData) -> str:
+    if key[0] == "group_lore":
+        return build_canonical_lore_document(row)
+    return f"{row['title']} {row['content']}"
+
+
+def _has_specific_visual_cues(row: RowData, descriptions: Sequence[str]) -> bool:
+    cues = {normalize_lore_key(cue) for cue in json.loads(row["visual_cues_json"])}
+    hits = {
+        cue
+        for cue in cues
+        if len(specific_cue := _GENERIC_VISUAL_RE.sub("", cue)) >= 2 and any(specific_cue in text for text in descriptions)
+    }
+    return len(hits) >= 2
+
+
+def _recall_injection(chosen: Sequence[MemoryKey], rows: dict[MemoryKey, RowData]) -> str:
+    lines, lore_lines = [], []
+    for key in chosen:
+        row = rows[key]
+        title, content = row["title"], row["content"]
+        if key[0] == "group_lore":
+            aliases = json.loads(row["aliases_json"])
+            alias_label = f"（亦称：{' / '.join(aliases)}）" if aliases else ""
+            archived_tag = "[过往群梗] " if row["status"] == "archived" else ""
+            separator = " · " if archived_tag else "："
+            lore_lines.append(f"- {archived_tag}{title}{alias_label}{separator}{content}")
+        else:
+            tag = "[过往旧梗]" if row["status"] == "archived" else _TAGS[key[0]]
+            label = f"{title} · " if title and not content.startswith(title) else ""
+            lines.append(f"{tag} {label}{content}")
+    if lore_lines:
+        lines.extend([_LORE_REFERENCE_MARKER, *lore_lines])
+    return "\n".join([CHAT_MEMORY_RECALL_MARKER, *lines]) if lines else ""
+
+
+@dataclass(slots=True)
+class _RecallRanking:
+    mode: str
+    ranked: List[MemoryKey]
+    selected: List[MemoryKey]
+    rerank_scores: dict[MemoryKey, float]
+    effective_scores: dict[MemoryKey, float]
+
+
 class Retriever:
     def __init__(self, store: ChatMemoryStore, cfg: ChatMemoryConfig) -> None:
         self.store = store
         self.cfg = cfg
         self.reranker = DashScopeReranker(cfg.rerank)
-        self._cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, _FocusQuery], tuple[float, str]] = OrderedDict()
 
     def invalidate(self, session_id: str) -> None:
         for key in list(self._cache):
@@ -111,15 +190,19 @@ class Retriever:
         source_messages: Sequence[Any],
         recent_messages: Sequence[Any],
     ) -> str:
-        query = await asyncio.to_thread(build_focus_query, anchor_message, source_messages, recent_messages)
-        if not query:
+        focus = await asyncio.to_thread(_build_focus_query, anchor_message, source_messages, recent_messages)
+        if not focus.query:
             return ""
-        key = (session_id, query.casefold())
+        key = (session_id, focus)
         entry = self._cache.get(key)
         if entry is not None and entry[0] > time.monotonic():
             self._cache.move_to_end(key)
             return entry[1]
-        result = await self._search(session_id, query)
+        result = (
+            await self._search_pipeline(
+                session_id, focus, allow_reactivate=True, use_hybrid=not _is_trivial(focus.query)
+            )
+        )["injection"]
         if ttl := self.cfg.recall_cache_ttl_seconds:
             self._cache[key] = (time.monotonic() + ttl, result)
             self._cache.move_to_end(key)
@@ -144,124 +227,179 @@ class Retriever:
         model_id, vector = embedded
         return await asyncio.to_thread(self.store.search_vector, session_id, model_id, vector, limit)
 
+    def _exact_lore_keys(self, session_id: str, focus_texts: Sequence[str]) -> List[MemoryKey]:
+        keys: dict[MemoryKey, None] = {}
+        for text in focus_texts:
+            for row in self.store.find_exact_lore_matches(session_id, text, _EXACT_LORE_LIMIT):
+                keys[("group_lore", row["id"])] = None
+                if len(keys) == _EXACT_LORE_LIMIT:
+                    return list(keys)
+        return list(keys)
+
+    async def _rank_recall(
+        self,
+        query: str,
+        keys: List[MemoryKey],
+        rows: dict[MemoryKey, RowData],
+        vector: dict[MemoryKey, float],
+        fts: Sequence[MemoryKey],
+        now: datetime,
+    ) -> _RecallRanking:
+        documents = [_rerank_document(key, rows[key]) for key in keys]
+        scores = await self.reranker.rerank(query, documents) if self.cfg.rerank.enabled else None
+        rerank = dict(zip(keys, scores, strict=True)) if scores is not None else {}
+        if rerank:
+            mode = "rerank"
+            raw_scores = rerank
+            active_floor = self.cfg.rerank.threshold
+            archived_floor = max(active_floor, self.cfg.rerank.archived_threshold)
+        elif vector:
+            mode = "vector"
+            raw_scores = vector
+            active_floor = self.cfg.fallback_vector_threshold
+            archived_floor = min(1.0, active_floor + _ARCHIVED_VECTOR_MARGIN)
+        else:
+            return _RecallRanking("fts", keys, [key for key in fts if key in rows], {}, {})
+
+        effective = {}
+        for key, score in raw_scores.items():
+            if key in rows:
+                penalty = _compartment_age_penalty(rows[key]["ref_ts"], now) if key[0] == "compartment" else 0.0
+                effective[key] = score - penalty
+        ranked = sorted(effective, key=effective.__getitem__, reverse=True)
+        selected = [
+            key
+            for key in ranked
+            if effective[key] >= (archived_floor if rows[key]["status"] == "archived" else active_floor)
+        ]
+        return _RecallRanking(
+            mode, [*ranked, *(key for key in keys if key not in effective)], selected, rerank, effective
+        )
+
+    def _choose_visual_recall(
+        self,
+        descriptions: Sequence[str],
+        rows: dict[MemoryKey, RowData],
+        ranking: _RecallRanking,
+        vector: dict[MemoryKey, float],
+    ) -> List[MemoryKey]:
+        normalized = [normalize_lore_key(desc) for desc in descriptions]
+        selected = set(ranking.selected)
+        visual_lore = next(
+            (
+                key
+                for key in ranking.ranked
+                if key[0] == "group_lore"
+                and (
+                    _has_specific_visual_cues(rows[key], normalized)
+                    or (
+                        vector.get(key, -1.0) >= self.cfg.visual_vector_threshold
+                        and ranking.rerank_scores.get(key, -1.0) >= self.cfg.visual_rerank_threshold
+                    )
+                )
+            ),
+            None,
+        )
+        return [key for key in ranking.ranked if key == visual_lore or (key[0] != "group_lore" and key in selected)]
+
+    async def _reactivate(
+        self,
+        session_id: str,
+        chosen: Sequence[MemoryKey],
+        rows: dict[MemoryKey, RowData],
+        rerank: dict[MemoryKey, float],
+        now: datetime,
+    ) -> set[MemoryKey]:
+        floor = max(self.cfg.rerank.threshold, self.cfg.rerank.archived_threshold, self.cfg.rerank.reactivate_threshold)
+        candidates = [
+            key
+            for key in chosen
+            if key[0] in ("person_memory", "group_lore") and rows[key]["status"] == "archived" and rerank[key] >= floor
+        ]
+        if not candidates:
+            return set()
+        reactivated = await asyncio.to_thread(
+            self.store.reactivate_memories,
+            session_id,
+            candidates,
+            self.cfg.max_core_per_person,
+            self.cfg.max_banter_per_person,
+            self.cfg.max_group_lore,
+            now=now,
+        )
+        if reactivated:
+            self.invalidate(session_id)
+        return set(reactivated)
+
     async def _search_pipeline(
         self,
         session_id: str,
-        query: str,
+        focus: _FocusQuery,
         *,
         allow_reactivate: bool = False,
+        use_hybrid: bool = True,
         now: datetime | None = None,
     ) -> dict[str, Any]:
+        query = focus.query
         limit = self.cfg.rerank.candidate_limit
-        vector, fts = await asyncio.gather(
-            self._embedding_search(session_id, query, limit),
-            asyncio.to_thread(self.store.search_fts, session_id, query, limit),
-        )
-        keys = reciprocal_rank_fusion(list(vector or ()), fts)[:limit]
-        rows = await asyncio.to_thread(self.store.memories, session_id, keys)
+        exact = await asyncio.to_thread(self._exact_lore_keys, session_id, focus.texts) if focus.texts else []
+        vector, fts = {}, []
+        if use_hybrid:
+            vector_result, fts = await asyncio.gather(
+                self._embedding_search(session_id, query, limit),
+                asyncio.to_thread(self.store.search_fts, session_id, query, limit),
+            )
+            vector = vector_result or {}
+        fused = reciprocal_rank_fusion(list(vector), fts)
+        keys = list(dict.fromkeys([*exact, *fused]))[:limit]
+        memory_rows = await asyncio.to_thread(self.store.memories, session_id, keys) if keys else {}
+        rows = {key: dict(row) for key, row in memory_rows.items()}
         keys = [key for key in keys if key in rows]
         if not keys:
             mode = "vector" if vector else "fts"
             return {"query": query, "mode": mode, "hits": [], "injection": ""}
+
         ref_now = now or datetime.now(timezone.utc)
-        fused_keys = keys
-        documents = [f"{rows[key]['title']} {rows[key]['content']}" for key in keys]
-        scores = await self.reranker.rerank(query, documents) if self.cfg.rerank.enabled else None
-        score_by_key: dict[MemoryKey, float] = {}
-        effective_by_key: dict[MemoryKey, float] = {}
-        if scores is not None:
-            score_by_key = dict(zip(keys, scores, strict=True))
-            active_floor = self.cfg.rerank.threshold
-            archived_floor = max(active_floor, self.cfg.rerank.archived_threshold)
-            reactivate_floor = max(archived_floor, self.cfg.rerank.reactivate_threshold)
-            for key in keys:
-                penalty = _compartment_age_penalty(rows[key]["ref_ts"], ref_now) if key[0] == "compartment" else 0.0
-                effective_by_key[key] = score_by_key[key] - penalty
-            ranked = sorted(keys, key=effective_by_key.__getitem__, reverse=True)
-            selected = [
-                key
-                for key in ranked
-                if effective_by_key[key] >= (archived_floor if rows[key]["status"] == "archived" else active_floor)
-            ]
-            mode = "rerank"
-        elif vector:
-            active_floor = self.cfg.fallback_vector_threshold
-            archived_floor = min(1.0, active_floor + _ARCHIVED_VECTOR_MARGIN)
-            reactivate_floor = 1.1
-            for key in vector:
-                if key in rows:
-                    penalty = (
-                        _compartment_age_penalty(rows[key]["ref_ts"], ref_now) if key[0] == "compartment" else 0.0
-                    )
-                    effective_by_key[key] = vector[key] - penalty
-            ranked = sorted(effective_by_key, key=effective_by_key.__getitem__, reverse=True)
-            selected = [
-                key
-                for key in ranked
-                if effective_by_key[key] >= (archived_floor if rows[key]["status"] == "archived" else active_floor)
-            ]
-            mode = "vector"
+        if use_hybrid:
+            ranking = await self._rank_recall(query, keys, rows, vector, fts, ref_now)
         else:
-            reactivate_floor = 1.1
-            selected = [key for key in fts if key in rows]
-            mode = "fts"
+            ranking = _RecallRanking("fts", keys, [], {}, {})
+        if focus.visual_only:
+            selected = self._choose_visual_recall(focus.descriptions, rows, ranking, vector)
+        else:
+            active_exact = [key for key in exact if key in rows and rows[key]["status"] == "active"]
+            selected = list(dict.fromkeys([*active_exact, *ranking.selected]))
         chosen = selected[: self.cfg.max_recall_items]
         selected_set = set(chosen)
         reactivated_set: set[MemoryKey] = set()
-        if allow_reactivate and mode == "rerank":
-            to_reactivate = [
-                key
-                for key in chosen
-                if key[0] in ("person_memory", "group_lore")
-                and rows[key]["status"] == "archived"
-                and score_by_key[key] >= reactivate_floor
-            ]
-            if to_reactivate:
-                reactivated = await asyncio.to_thread(
-                    self.store.reactivate_memories,
-                    session_id,
-                    to_reactivate,
-                    self.cfg.max_core_per_person,
-                    self.cfg.max_banter_per_person,
-                    self.cfg.max_group_lore,
-                    now=ref_now,
-                )
-                if reactivated:
-                    reactivated_set = set(reactivated)
-                    self.invalidate(session_id)
-        lines = []
+        if allow_reactivate and ranking.mode == "rerank":
+            reactivated_set = await self._reactivate(session_id, chosen, rows, ranking.rerank_scores, ref_now)
         hits = []
         fts_rank = {key: index for index, key in enumerate(fts, 1)}
-        for key in fused_keys:
+        for key in keys:
             row = rows[key]
-            hits.append({
-                "target_type": key[0],
-                "id": key[1],
-                "title": row["title"],
-                "content": row["content"],
-                "status": row["status"],
-                "vector_score": vector.get(key) if vector else None,
-                "fts_rank": fts_rank.get(key),
-                "rerank_score": score_by_key.get(key) if scores is not None else None,
-                "effective_score": effective_by_key.get(key),
-                "selected": key in selected_set,
-                "reactivated": key in reactivated_set,
-            })
-        for key in chosen:
-            row = rows[key]
-            tag = _ARCHIVED_TAGS.get(key[0], "[过往旧梗]") if row["status"] == "archived" else _TAGS[key[0]]
-            content = row["content"]
-            title = row["title"]
-            label = f"{title} · " if title and not content.startswith(title) else ""
-            lines.append(f"{tag} {label}{content}")
-        injection = "\n".join([CHAT_MEMORY_RECALL_MARKER, *lines]) if lines else ""
-        return {"query": query, "mode": mode, "hits": hits, "injection": injection}
-
-    async def _search(self, session_id: str, query: str) -> str:
-        return (await self._search_pipeline(session_id, query, allow_reactivate=True))["injection"]
+            hits.append(
+                {
+                    "target_type": key[0],
+                    "id": key[1],
+                    "title": row["title"],
+                    "content": row["content"],
+                    "status": row["status"],
+                    "vector_score": vector.get(key),
+                    "fts_rank": fts_rank.get(key),
+                    "rerank_score": ranking.rerank_scores.get(key),
+                    "effective_score": ranking.effective_scores.get(key),
+                    "selected": key in selected_set,
+                    "reactivated": key in reactivated_set,
+                }
+            )
+        return {"query": query, "mode": ranking.mode, "hits": hits, "injection": _recall_injection(chosen, rows)}
 
     async def preview(self, session_id: str, query: str) -> dict[str, Any]:
-        return await self._search_pipeline(session_id, query, allow_reactivate=False)
+        plain_text, descriptions = split_media_text(clean_text(query))
+        texts = (plain_text,) if _VISIBLE_CHARS_RE.sub("", plain_text) else ()
+        focus_query = " ".join((*texts, *descriptions)) if descriptions else query
+        return await self._search_pipeline(session_id, _FocusQuery(focus_query, texts, tuple(descriptions)))
 
     @staticmethod
     def _matches_person(item: dict[str, Any], person_query: str) -> bool:
@@ -446,7 +584,7 @@ class Retriever:
             mode = "vector" if vector else "fts"
             return {"query": clean_query, "mode": mode, "hits": []}
 
-        documents = [f"{details[key]['title']} {details[key]['content']}" for key in filtered_keys]
+        documents = [_rerank_document(key, details[key]) for key in filtered_keys]
         scores = await self.reranker.rerank(clean_query, documents) if self.cfg.rerank.enabled else None
         fts_rank = {key: index for index, key in enumerate(fts, 1)}
         score_by_key: dict[MemoryKey, float] = {}

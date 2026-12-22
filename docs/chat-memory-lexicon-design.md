@@ -39,12 +39,13 @@
 ```mermaid
 flowchart TD
     Raw["原始群聊消息（保留非空 [图片：VLM描述]）"] --> Buf["WindowBuffer\n当前窗口 + 前窗口末尾 3 条只读 Overlap"]
-    Buf --> H["Historian"]
+    GL_Hit["本地预匹配当前窗口命中的既有 group_lore (0~5 条)"] --> H
+    Buf --> H["Historian（对照既有词条输出 create / revise / touch）"]
     H -->|"所有时间线事件（永久保留）"| C["compartments"]
     H -->|"群友事实与个人梗候选"| PC["person_candidates"]
-    H -->|"强证据高置信 slang / meme\n（单窗最多 2 条，直通幂等 Upsert）"| GL["group_lore (active)\nkind: slang | meme | gag"]
+    H -->|"create 新词条 / revise 演化纠错 / touch 保活\n（单窗最多 2 条写变更，直通幂等生效）"| GL["group_lore (active)\nkind: slang | meme | gag\n+ dirty_review 标记"]
     H -->|"低置信词条 / 桥段型 gag"| LC["lore_candidates (pending)"]
-    PC & LC --> D["Dreamer（后台定期合并、消歧、衰减）"]
+    PC & LC & GL --> D["Dreamer（全局跨词条合流、瘦身去噪、分级衰减）"]
     D --> PM["person_memories"]
     D --> GL
 
@@ -65,13 +66,15 @@ flowchart TD
 
 **取舍依据**：`group_lore` 在现有工具（`query_memory`、`manage_memory`）、WebUI 与注入器中本就定义为“群共梗”。若另建第 4 类 `group_lexicon`，会在 RRF 融合、工具选型、WebUI 分栏与自然语言归属（如 `"那只能自费了"` 算梗还是黑话）上制造人为割裂。用 `group_lore.kind` 区分即可零摩擦复用全套基础设施。
 
-### 决策 2：双速写入——高置信 `slang` / `meme` 直通幂等 Upsert，Dreamer 退居后台治理
-- **直通快路径（零延迟可用）**：满足强证据的 `slang` / `meme` 由 Historian 直接调用 `store.upsert_group_lore_lexicon()` 写入 `active` 状态，立即更新 `memory_fts` 并异步生成 Embedding，下一轮对话即可命中。
-- **强证据门槛（须来自真人消息，排除 `[BOT]` 自造词）**：
-  1. 群友明确定义或纠错（如 `"这叫异鼠"`、`"X其实是Y"`）；
-  2. 同窗口或 overlap 内同时具备视觉/语境锚点与真人命名（如 `[图片：…站立咧嘴大笑的土拨鼠…]` + `"dy都是异鼠谁能绷住"`）；
-  3. 已有 active/archived 词条被真人再次使用（仅递增窗口级 `seen_count` 并补充新 alias/visual_cue，archived 自动重激活）。
-- **防污染护栏**：单次 Historian 窗口最多直通 `2` 条（每词条最多 1 次，按证据窗口而非刷屏条数计 `seen_count`）；无强证据的低置信词条及所有 `gag` 一律进入 `lore_candidates`，交由 Dreamer 批处理合并、消歧与淘汰。
+### 决策 2：双速写入与动态演化——`create / revise / touch` + Dreamer 全局精修（拒绝“初见定死”）
+若 Historian 看不见既有词条且写入层只做单调集合并集，会导致词条要么“第一次半生不熟就定死”，要么“被局部新窗口盲目覆盖丢掉原始定义”。为此引入**“既有词条对照输入 + 三态演化操作 + Dreamer 脏标记复检”**闭环：
+
+- **预注入命中的既有词条（零额外 LLM 调用）**：Historian 调用模型前，先用当前窗口文本在本地匹配已有的 `0~5` 条相关 `group_lore`（精确标题/别名 + FTS5，耗时 `< 1ms`），将其当前 `id / title / aliases / visual_cues / content` 一并传入 Historian 上下文。
+- **三态即时操作（`create` / `revise` / `touch`）**：
+  1. **`create`（新梗初建）**：具备真人强证据（明确定义/纠错，或同窗/overlap 内“视觉/语境锚点 + 真人命名”，排除 `[BOT]` 自造词）时，直接写入 `active` 并建索引，下一轮立即可查。
+  2. **`revise`（语义演化 / 本土化二创 / 纠错覆写）**：当窗口内既有词条出现**新衍生梗点**（如从外部梗图延伸出固定配音台词或本群特指某人的用法）、**新视觉变体**，或**群友顺口纠正早期误解**时，Historian 对照旧定义输出融合或修正后的完整 `content`、`aliases`、`visual_cues`（允许剔除早期错误标签，而非死板只增不减），即时更新索引并将 `needs_review = 1`。
+  3. **`touch`（日常复读保活）**：群友仅正常使用该梗、无新语义增量时，只更新窗口级 `seen_count += 1` 与 `last_seen_at`（若原为 `archived` 自动唤醒），不改写释义、不重算向量。
+- **防污染与全局收敛**：单次 Historian 窗口最多执行 `2` 条 `create/revise` 写变更；无强证据的低置信候选与 `gag` 仍进 `lore_candidates`；Dreamer 运行时除处理 `pending` 候选外，同步审视 `needs_review = 1` 的词条，完成跨词条合流（如将分散建立的同源梗合并）、长释义瘦身去噪与过气老梗分级衰减。
 
 ### 决策 3：保留图片语义 + 3 条只读跨窗 Overlap + 同窗群友命名优先
 1. **图片消息摄入**：区分无描述空标签（`[图片]`、`[动画表情]`、`[表情包]`，继续跳过）与含 VLM 实质描述的 `[图片：...]`（保留进入 `MemoryMessage`，并在序列化给 Historian 时显式标记为视觉描述）。
@@ -93,7 +96,7 @@ flowchart TD
    - 修复 `build_focus_query` 顺序：短焦点消息先拼接紧邻前文再做 trivial 判定。
 3. **纯图（Visual-Only）召回门控**：
    - 焦点消息含 `[图片：...]` 时提取其视觉描述参与检索；
-   - 若无 `title`/`alias` 文本命中（纯靠图片描述召回），过滤内置泛化视觉词集合（`梗图、动漫、搞笑、表情、图片、人物、动物、文字、截图、配字`），必须满足 **命中 `>= 2` 个非泛化 `visual_cues`** 或 **同时达到高语义阈值（初始 `vector >= 0.72` 且 `rerank >= 0.78`，可配置）**，且纯图召回最多注入 `1` 条 `group_lore`。
+   - 若无 `title`/`alias` 文本命中（纯靠图片描述召回），过滤内置泛化视觉词集合（`梗图、动漫、搞笑、表情、图片、人物、动物、文字、截图、配字`），必须满足 **命中 `>= 2` 个非泛化 `visual_cues`** 或 **同时达到高语义阈值（初始 `vector >= 0.65` 且 `rerank >= 0.78`，可配置）**，且纯图召回最多注入 `1` 条 `group_lore`。
 
 ### 决策 5：被动词义注入 + 彻底剪除旧 `expression` / `jargon` 运行时死链路
 1. **防“粉红大象”注入格式**（Planner 与直达 Retro Replyer 统一经由 `heuristic_injector -> chat_memory_service` 注入 `User 1`）：
@@ -120,6 +123,7 @@ ALTER TABLE group_lore ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE group_lore ADD COLUMN visual_cues_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE group_lore ADD COLUMN usage_example TEXT NOT NULL DEFAULT '';
 ALTER TABLE group_lore ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;
+ALTER TABLE group_lore ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE group_lore ADD COLUMN provenance_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_group_lore_session_canonical
@@ -140,8 +144,10 @@ ALTER TABLE lore_candidates ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;
 ### 3.2 归一化与幂等碰撞规则（`store.py`）
 - `normalize_lore_key(text)`：执行 `unicodedata.normalize("NFKC", text).casefold()`，剥离首尾与内部空白及中英文标点符号，保留原始汉字字形（不做同音或繁简强合并）。
 - `upsert_group_lore_lexicon(...)`：
-  1. `canonical_key` 命中同 `session_id` 记录：合并 `aliases`、`visual_cues`、`provenance` 集合，`seen_count += 1`，`confidence = max(old, new)`，必要时刷新更完整的 `content`/`usage_example`，若原状态为 `archived` 则恢复为 `active`（`forgotten` 状态则拒绝自动复活，尊重用户显式遗忘指令）。
-  2. `canonical_key` 未命中但归一化文本唯一命中某条既有记录的 `aliases`：并入该条记录。
+  1. **支持 `create` / `revise` / `touch` 三种语义**：
+     - `touch`：仅递增窗口级 `seen_count`、刷新 `last_seen_at`（若为 `archived` 则重激活；`forgotten` 状态一律拒绝自动复活，尊重用户显式遗忘指令），不触发向量重算。
+     - `revise`（或 `create` 碰撞既有 `canonical_key`）：当 Historian 基于既有词条输出修订时，允许用融合/纠错后的新 `content`、`aliases`、`visual_cues` 更新原记录（消除早期残缺或错误标签），置 `needs_review = 1`，同步刷新 FTS5 与 Embedding；若未携带既有词条快照发生碰撞，则对 `aliases`/`visual_cues` 取并集并置 `needs_review = 1` 交由 Dreamer 裁决。
+  2. `canonical_key` 未命中但归一化文本唯一命中某条既有记录的 `aliases`：定向更新/保活该条记录。
   3. 命中多条记录的歧义 `alias`：不自动覆盖，降级写入 `lore_candidates` 交由 Dreamer 或人工处理。
 
 ### 3.3 工具与 WebUI 联动

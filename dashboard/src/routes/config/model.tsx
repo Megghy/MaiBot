@@ -85,7 +85,6 @@ import { RestartProvider, useRestart } from '@/lib/restart-context'
 import { ExtraParamsDialog } from '@/components/ui/extra-params-dialog'
 import { TaskConfigCard, ModelTable, ModelCardList } from './model/components'
 import type { ModelCreationType } from './model/components/AddModelMenu'
-import { EmbeddingBuildProgress } from './model/components/EmbeddingBuildProgress'
 import { TaskRuntimeSummary } from './model/components/TaskRuntimeSummary'
 import { TaskUsageStats } from './model/components/TaskUsageStats'
 import { TASK_CONFIGS } from './model/constants'
@@ -1128,9 +1127,6 @@ function ModelConfigPageContent() {
                       showAdvancedSettings={advancedTaskSettingsVisible}
                       singleModel={selectedTaskSingleModel}
                       dataTour="task-model-select"
-                      modelContent={selectedTaskField.name === 'embedding' && (
-                        <EmbeddingBuildProgress />
-                      )}
                     />}
                     {selectedTaskField.name !== 'web_search' && (taskConfig[selectedTaskField.name]?.model_list.length ?? 0) > 0 && (
                       <TaskUsageStats

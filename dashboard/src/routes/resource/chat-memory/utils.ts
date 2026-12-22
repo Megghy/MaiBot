@@ -1,9 +1,32 @@
 import { useToast } from '@/hooks/use-toast'
 
 export type FormFieldSpec =
-  | { name: string; label: string; kind: 'text' | 'textarea'; maxLength: number; rows?: number }
+  | {
+      name: string
+      label: string
+      kind: 'text' | 'textarea'
+      maxLength: number
+      rows?: number
+      optional?: boolean
+      placeholder?: string
+    }
   | { name: string; label: string; kind: 'number'; min: number; max: number }
   | { name: string; label: string; kind: 'select'; options: { value: string; label: string }[] }
+
+export function parseMemoryTags(raw: string | number | undefined): string[] {
+  if (typeof raw !== 'string') return []
+  const seen = new Set<string>()
+  const tags: string[] = []
+  for (const part of raw.split(/[,，、;；]/)) {
+    const clean = part.trim()
+    if (!clean) continue
+    const key = clean.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    tags.push(clean)
+  }
+  return tags
+}
 
 export type FormValues = Record<string, string | number>
 

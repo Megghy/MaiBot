@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import asyncio
@@ -63,22 +63,12 @@ from src.maisaka.visual.deferred_images import defer_context_image_encoding
 from src.maisaka.visual.mode_utils import resolve_enable_visual_planner
 from src.plugin_runtime.hook_payloads import deserialize_prompt_items, serialize_prompt_items
 
-from .maisaka_expression_selector import maisaka_expression_selector
 from .retro_prompt import RetroReplyPromptMixin
 
 logger = get_logger("replyer")
 
 REPLYER_MAX_HOOK_RETRIES = 3
 DUPLICATE_TARGET_REPLY_REMINDER_ARG = "_duplicate_target_reply_reminder"
-
-
-@dataclass
-class MaisakaReplyContext:
-    """Maisaka replyer 使用的回复上下文。"""
-
-    expression_habits: str = ""
-    selected_expression_ids: List[int] = field(default_factory=list)
-    selected_expressions: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
@@ -533,12 +523,10 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         self,
         reply_message: Optional[SessionMessage],
         reply_reason: str,
-        expression_habits: str = "",
         stream_id: Optional[str] = None,
     ) -> str:
         del reply_message
         del reply_reason
-        del expression_habits
         session_id = self._resolve_session_id(stream_id)
 
         try:
@@ -688,7 +676,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         chat_history: List[LLMContextMessage],
         reply_message: Optional[SessionMessage],
         reply_reason: str,
-        expression_habits: str = "",
         reply_requirements: str = "",
         stream_id: Optional[str] = None,
         enable_visual_message: bool = False,
@@ -701,7 +688,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 chat_history=chat_history,
                 reply_message=reply_message,
                 reply_reason=reply_reason,
-                expression_habits=expression_habits,
                 reply_requirements=reply_requirements,
                 stream_id=stream_id,
                 think_level=think_level,
@@ -717,7 +703,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         system_prompt = self._build_system_prompt(
             reply_message=reply_message,
             reply_reason=reply_reason,
-            expression_habits=expression_habits,
             stream_id=stream_id,
         )
         final_user_message = self._build_final_user_message(
@@ -738,10 +723,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         items.append(ContextItemBuilder().set_role(RoleType.System).add_text_content(system_prompt).build())
         items.extend(self._build_history_messages(chat_history, enable_visual_message))
-        if expression_habits.strip():
-            items.append(
-                ContextItemBuilder().set_role(RoleType.User).add_text_content(expression_habits.strip()).build()
-            )
         extra_context_text = "\n\n".join(
             text
             for key in ("_extra_info_block", "_tool_facts_block")
@@ -781,7 +762,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         retry_count: int,
         reply_message: Optional[SessionMessage],
         reply_reason: str,
-        selected_expression_ids: List[int],
         reply_tool_args: Dict[str, Any],
     ) -> List[ContextItem]:
         """触发 replyer 模型请求前 Hook，允许插件按 Item 改写请求。"""
@@ -802,7 +782,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 max_retries=REPLYER_MAX_HOOK_RETRIES,
                 reply_message_id=str(reply_message.message_id if reply_message is not None else ""),
                 reply_reason=reply_reason or "",
-                selected_expression_ids=list(selected_expression_ids),
                 reply_tool_args=dict(reply_tool_args),
             )
         except Exception as exc:
@@ -951,42 +930,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         return get_plugin_runtime_manager()
 
-    async def _build_reply_context(
-        self,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-        reply_reason: str,
-        stream_id: Optional[str],
-        sub_agent_runner: Optional[Callable[[str], Awaitable[str]]],
-        reply_tool_args: Optional[Dict[str, Any]] = None,
-    ) -> MaisakaReplyContext:
-        # 复古模板不注入表达习惯，提前跳过召回和 LLM 选择，避免无效模型调用。
-        if self._uses_retro_prompt():
-            return MaisakaReplyContext()
-
-        session_id = self._resolve_session_id(stream_id)
-        if not session_id:
-            logger.warning("构建 Maisaka 回复上下文失败：缺少会话标识")
-            return MaisakaReplyContext()
-
-        if sub_agent_runner is None and global_config.expression.use_vector_expression:
-            logger.info("表达方式选择跳过：缺少子代理执行器")
-            return MaisakaReplyContext()
-
-        selection_result = await maisaka_expression_selector.select_for_reply(
-            session_id=session_id,
-            chat_history=chat_history,
-            reply_message=reply_message,
-            reply_reason=reply_reason,
-            reply_tool_args=reply_tool_args or {},
-            sub_agent_runner=sub_agent_runner,
-        )
-        return MaisakaReplyContext(
-            expression_habits=selection_result.expression_habits,
-            selected_expression_ids=selection_result.selected_expression_ids,
-            selected_expressions=selection_result.selected_expressions,
-        )
-
     @staticmethod
     def _is_replyer_filtered_history_message(message: LLMContextMessage) -> bool:
         """判断 replyer 侧需要过滤掉的非真实聊天上下文。"""
@@ -1041,10 +984,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         unknown_words: Optional[List[str]] = None,
         log_reply: bool = True,
         chat_history: Optional[List[LLMContextMessage]] = None,
-        expression_habits: str = "",
-        selected_expression_ids: Optional[List[int]] = None,
-        selected_expressions: Optional[List[Dict[str, Any]]] = None,
-        sub_agent_runner: Optional[Callable[[str], Awaitable[str]]] = None,
         reply_tool_args: Optional[Dict[str, Any]] = None,
         image_recognition_refresher: Optional[Callable[[List[LLMContextMessage]], Awaitable[int]]] = None,
     ) -> Tuple[bool, ReplyGenerationResult]:
@@ -1081,39 +1020,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         filtered_history = [message for message in chat_history if self._should_keep_replyer_history_message(message)]
 
-        try:
-            reply_context = await self._build_reply_context(
-                chat_history=filtered_history,
-                reply_message=reply_message,
-                reply_reason=reply_reason or "",
-                stream_id=stream_id,
-                sub_agent_runner=sub_agent_runner,
-                reply_tool_args=active_reply_tool_args,
-            )
-        except Exception as exc:
-            import traceback
-
-            logger.error(f"构建回复上下文失败: {exc}\n{traceback.format_exc()}")
-            result.error_message = f"构建回复上下文失败: {exc}"
-            result.metrics = GenerationMetrics(
-                overall_ms=round((time.perf_counter() - overall_started_at) * 1000, 2),
-            )
-            return finalize(False)
-
-        merged_expression_habits = expression_habits.strip() or reply_context.expression_habits
-        result.selected_expression_ids = (
-            list(selected_expression_ids)
-            if selected_expression_ids is not None
-            else list(reply_context.selected_expression_ids)
-        )
-        result.selected_expression_details = (
-            list(selected_expressions) if selected_expressions is not None else list(reply_context.selected_expressions)
-        )
-
-        # logger.info(
-        #     f"回复上下文完成 流={stream_id} 已选表达={result.selected_expression_ids!r}"
-        # )
-
         preview_chat_id = self._resolve_session_id(stream_id)
         retry_constraints: List[str] = []
         retry_reasons: List[str] = []
@@ -1147,7 +1053,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     max_retries=REPLYER_MAX_HOOK_RETRIES,
                     reply_message_id=str(reply_message.message_id if reply_message is not None else ""),
                     reply_reason=reply_reason or "",
-                    selected_expression_ids=list(result.selected_expression_ids),
                     reply_tool_args=dict(active_reply_tool_args),
                 )
                 before_request_kwargs = before_request_result.kwargs
@@ -1172,7 +1077,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     chat_history=filtered_history,
                     reply_message=reply_message,
                     reply_reason=reply_reason or "",
-                    expression_habits=merged_expression_habits,
                     reply_requirements=active_reply_requirements,
                     stream_id=stream_id,
                     reply_tool_args=active_reply_tool_args,
@@ -1200,7 +1104,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 active_task_name_for_attempt: str = active_task_name,
                 active_model_name_for_attempt: Optional[str] = active_model_name,
                 retry_count_for_attempt: int = retry_count,
-                selected_expression_ids_for_attempt: tuple[int, ...] = tuple(result.selected_expression_ids),
                 reply_tool_args_for_attempt: tuple[tuple[str, Any], ...] = tuple(active_reply_tool_args.items()),
             ) -> List[ContextItem]:
                 nonlocal active_client_type, prompt_ms, prompt_preview, request_messages
@@ -1224,7 +1127,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     chat_history=filtered_history,
                     reply_message=reply_message,
                     reply_reason=reply_reason or "",
-                    expression_habits=merged_expression_habits,
                     reply_requirements=reply_requirements_for_attempt,
                     stream_id=stream_id,
                     enable_visual_message=enable_visual_message,
@@ -1241,7 +1143,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     retry_count=retry_count_for_attempt,
                     reply_message=reply_message,
                     reply_reason=reply_reason or "",
-                    selected_expression_ids=list(selected_expression_ids_for_attempt),
                     reply_tool_args=dict(reply_tool_args_for_attempt),
                 )
                 prompt_ms = round((time.perf_counter() - prompt_started_at) * 1000, 2)
@@ -1334,7 +1235,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     retry_count=retry_count,
                     max_retries=REPLYER_MAX_HOOK_RETRIES,
                     reply_message_id=str(reply_message.message_id if reply_message is not None else ""),
-                    selected_expression_ids=list(result.selected_expression_ids),
                     reply_tool_args=dict(active_reply_tool_args),
                     prompt_tokens=generation_result.prompt_tokens,
                     completion_tokens=generation_result.completion_tokens,
@@ -1517,8 +1417,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         result.metrics.extra["replyer_aggregate_prompt_tokens"] = aggregate_prompt_tokens
         result.metrics.extra["replyer_aggregate_completion_tokens"] = aggregate_completion_tokens
         result.metrics.extra["replyer_aggregate_total_tokens"] = aggregate_total_tokens
-        if result.selected_expression_ids and merged_expression_habits.strip():
-            result.metrics.extra["selected_expression_habits"] = merged_expression_habits.strip()
         if retry_reasons:
             result.metrics.extra["replyer_retry_reasons"] = list(retry_reasons)
         if retry_events:
@@ -1540,8 +1438,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         logger.info(
             f"回复生成完成 耗时={result.metrics.overall_ms / 1000:.2f}s "
-            f"重生成={retry_count} 续写={reasoning_continuation_count} "
-            f"已选表达={result.selected_expression_ids!r}"
+            f"重生成={retry_count} 续写={reasoning_continuation_count}"
         )
         if retry_count > 0:
             logger.info(

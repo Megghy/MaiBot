@@ -8,7 +8,7 @@
 """
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from . import BaseDataModel
 from .llm_service_data_models import PromptMessage
@@ -22,8 +22,7 @@ if TYPE_CHECKING:
 class LLMCompletionResult(BaseDataModel):
     """一次 LLM 调用的原始完成结果。
 
-    该模型只描述模型调用本身的输入与输出，不承载回复切分、
-    消息序列拼装或表达方式选择等后处理结果。
+    该模型只描述模型调用本身的输入与输出，不承载回复切分或消息序列拼装等后处理结果。
     """
 
     request_prompt: str = field(
@@ -102,14 +101,6 @@ class ReplyGenerationResult(BaseDataModel):
         default_factory=GenerationMetrics,
         metadata={"description": "本次生成的耗时与调试指标。"},
     )
-    selected_expression_ids: List[int] = field(
-        default_factory=list,
-        metadata={"description": "本次选中的表达方式 ID 列表。"},
-    )
-    selected_expression_details: List[Dict[str, Any]] = field(
-        default_factory=list,
-        metadata={"description": "本次选中的表达方式详情列表。"},
-    )
     text_fragments: List[str] = field(
         default_factory=list,
         metadata={"description": "对模型输出进行切分、规范化后的文本片段列表。"},
@@ -142,65 +133,6 @@ class ReplyGenerationResult(BaseDataModel):
         default_factory=list,
         metadata={"description": "本次 replyer 完整的 Provider 调用诊断链。"},
     )
-
-def _format_selected_expression_line(expression: Dict[str, Any], fallback_id: Optional[int] = None) -> str:
-    """格式化单条已选表达方式，供终端与监控详情展示。"""
-
-    expression_id = expression.get("id")
-    if not isinstance(expression_id, int):
-        expression_id = fallback_id
-    situation = str(expression.get("situation") or "").strip()
-    style = str(expression.get("style") or "").strip()
-
-    prefix = f"{expression_id}：" if expression_id is not None else ""
-    if situation and style:
-        return f"[{prefix}] {situation} -> {style}"
-    if situation:
-        return f"{prefix}{situation}"
-    if style:
-        return f"{prefix}{style}"
-    if expression_id is not None:
-        return str(expression_id)
-    return ""
-
-
-def _format_selected_expressions(result: ReplyGenerationResult) -> str:
-    """将已选表达方式格式化为带 ID 和内容的多行文本。"""
-
-    if result.selected_expression_details:
-        detail_map = {
-            expression["id"]: expression
-            for expression in result.selected_expression_details
-            if isinstance(expression.get("id"), int)
-        }
-        ordered_details: List[Tuple[Dict[str, Any], Optional[int]]] = []
-        seen_detail_ids: Set[int] = set()
-        for expression_id in result.selected_expression_ids:
-            detail = detail_map.get(expression_id)
-            if detail is None:
-                ordered_details.append(({}, expression_id))
-                continue
-            ordered_details.append((detail, expression_id))
-            seen_detail_ids.add(expression_id)
-
-        for detail in result.selected_expression_details:
-            expression_id = detail.get("id")
-            if isinstance(expression_id, int) and expression_id in seen_detail_ids:
-                continue
-            ordered_details.append((detail, expression_id if isinstance(expression_id, int) else None))
-
-        lines = [
-            line
-            for detail, fallback_id in ordered_details
-            if (line := _format_selected_expression_line(detail, fallback_id))
-        ]
-        if lines:
-            return "\n".join(lines)
-
-    if result.selected_expression_ids:
-        return ", ".join(str(item) for item in result.selected_expression_ids)
-    return ""
-
 
 def build_reply_monitor_detail(result: ReplyGenerationResult) -> Dict[str, Any]:
     """构建 reply 工具统一监控详情结构。"""
@@ -245,12 +177,6 @@ def build_reply_monitor_detail(result: ReplyGenerationResult) -> Dict[str, Any]:
         detail["metrics"] = metrics
 
     extra_sections: List[Dict[str, str]] = []
-    selected_expression_content = _format_selected_expressions(result)
-    if selected_expression_content:
-        extra_sections.append({
-            "title": "已选表达方式",
-            "content": selected_expression_content,
-        })
     if result.metrics.stage_logs:
         extra_sections.append({
             "title": "阶段日志",

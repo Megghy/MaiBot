@@ -61,11 +61,6 @@ vi.mock('@/components/CodeEditor', () => ({
   ),
 }))
 
-// 共享组页面由独立组件维护，这里只验证麦麦设置的模式入口。
-vi.mock('@/routes/chat-management', () => ({
-  SharedGroupsSettings: () => <div data-testid="shared-groups-settings" />,
-}))
-
 // CommandPermissions 桩：只验证页面把 plugin 分节传入并回写
 vi.mock('../bot/CommandPermissions', () => ({
   CommandPermissions: ({
@@ -237,10 +232,6 @@ const EXPECTED_FIELD_HOOKS: Array<[string, 'replace' | 'wrapper' | 'hidden']> = 
   ['chat.reply_timing.talk_value_rules', 'replace'],
   ['experimental.focus_chat_whitelist', 'replace'],
   ['experimental.focus_groups', 'replace'],
-  ['expression.expression_groups', 'replace'],
-  ['expression.learning_list', 'replace'],
-  ['jargon.jargon_groups', 'replace'],
-  ['jargon.learning_list', 'replace'],
   ['keyword_reaction.keyword_rules', 'replace'],
   ['keyword_reaction.regex_rules', 'replace'],
   ['mcp.client.roots.items', 'replace'],
@@ -681,7 +672,7 @@ describe('BotConfigPage 特征化', () => {
     it('卸载时注销全部字段 hook', async () => {
       const { unmount } = await renderBotPage()
       expect(fieldHooks.has('bot.platform')).toBe(true)
-      expect(fieldHooks.has('jargon.jargon_groups')).toBe(true)
+      expect(fieldHooks.has('experimental.focus_groups')).toBe(true)
 
       unmount()
 
@@ -983,19 +974,6 @@ describe('BotConfigPage 特征化', () => {
           description: '麦麦设置已保存',
         })
       )
-    })
-
-    it('从源文件切回共享组设置会重新拉取可视化配置', async () => {
-      const user = userEvent.setup()
-      await renderBotPage()
-
-      await selectMoreMode(user, '源文件编辑')
-      await screen.findByPlaceholderText('TOML 配置内容')
-      await selectMoreMode(user, '共享组设置')
-
-      await waitFor(() => expect(configApi.getBotConfig).toHaveBeenCalledTimes(1))
-      expect(await screen.findByTestId('shared-groups-settings')).toBeInTheDocument()
-      expect(screen.queryByPlaceholderText('TOML 配置内容')).not.toBeInTheDocument()
     })
 
     it('源文件保存成功但回读配置失败时仍提示保存成功并再提示加载失败', async () => {

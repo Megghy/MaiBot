@@ -95,7 +95,10 @@ function MemoryForm({ request, onClose }: { request: FormRequest; onClose: () =>
   const [saving, setSaving] = useState(false)
   const invalid = request.fields.some(
     (field) =>
-      field.kind !== 'number' && field.kind !== 'select' && !String(values[field.name]).trim()
+      field.kind !== 'number' &&
+      field.kind !== 'select' &&
+      !field.optional &&
+      !String(values[field.name]).trim()
   )
 
   return (
@@ -155,6 +158,7 @@ function MemoryForm({ request, onClose }: { request: FormRequest; onClose: () =>
                 id={id}
                 rows={field.rows ?? 3}
                 maxLength={field.maxLength}
+                placeholder={field.placeholder}
                 value={String(value)}
                 onChange={(event) => set(event.target.value)}
               />
@@ -162,6 +166,7 @@ function MemoryForm({ request, onClose }: { request: FormRequest; onClose: () =>
               <Input
                 id={id}
                 maxLength={field.maxLength}
+                placeholder={field.placeholder}
                 value={String(value)}
                 onChange={(event) => set(event.target.value)}
               />

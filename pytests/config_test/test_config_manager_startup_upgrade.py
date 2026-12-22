@@ -9,41 +9,39 @@ from src.config.config import Config, ConfigManager, ModelConfig, load_config_fr
 
 
 
-def test_load_strips_legacy_memory_section_and_repairs_vector_mode(
+def test_load_removes_retired_learning_config_sections(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     """升级时移除旧模式、重置精选限制并落盘，同时保留备份。"""
 
     config_path = tmp_path / "bot_config.toml"
-    config_module.generate_new_config_file(Config, config_path, "8.14.39")
+    config_module.generate_new_config_file(Config, config_path, "8.15.68")
     with config_path.open("r", encoding="utf-8") as config_file:
         config_document = tomlkit.load(config_file)
-    config_document["expression"]["expression_selection_mode"] = "vector"
-    config_document["expression"]["expression_checked_only"] = True
-    del config_document["expression"]["use_vector_expression"]
+    config_document["expression"] = {"expression_groups": []}
+    config_document["jargon"] = {"jargon_groups": []}
     config_document["a_memorix"] = {"plugin": {"enabled": True}}
     with config_path.open("w", encoding="utf-8") as config_file:
         tomlkit.dump(config_document, config_file)
     monkeypatch.setattr(config_module, "should_apply_legacy_migration", lambda _file_name: False)
-    loaded_config, updated = load_config_from_file(Config, config_path, "8.14.58")
+    loaded_config, updated = load_config_from_file(Config, config_path, "8.15.69")
 
     assert updated is True
-    assert loaded_config.expression.use_vector_expression is False
-    assert loaded_config.expression.expression_checked_only is False
+    assert not hasattr(loaded_config, "expression")
+    assert not hasattr(loaded_config, "jargon")
     assert not hasattr(loaded_config, "a_memorix")
     with config_path.open("r", encoding="utf-8") as config_file:
         repaired_document = tomlkit.load(config_file)
-    assert repaired_document["inner"]["version"] == "8.14.58"
-    assert "expression_selection_mode" not in repaired_document["expression"]
-    assert repaired_document["expression"]["use_vector_expression"] is False
-    assert repaired_document["expression"]["expression_checked_only"] is False
+    assert repaired_document["inner"]["version"] == "8.15.69"
+    assert "expression" not in repaired_document
+    assert "jargon" not in repaired_document
     assert "a_memorix" not in repaired_document
     backup_paths = list((tmp_path / "old").glob("bot_config_*.toml"))
     assert len(backup_paths) == 1
     with backup_paths[0].open("r", encoding="utf-8") as backup_file:
         backup_document = tomlkit.load(backup_file)
-    assert backup_document["expression"]["expression_selection_mode"] == "vector"
+    assert backup_document["expression"] == {"expression_groups": []}
 
 
 def test_initialize_upgrades_bot_and_model_config_without_exit(monkeypatch):

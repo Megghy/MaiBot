@@ -66,10 +66,6 @@ def _normalize_reply_arguments(raw_arguments: dict[str, Any]) -> tuple[dict[str,
     return parsed_arguments, ""
 
 
-def _use_expression_intent() -> bool:
-    return config_module.global_config.expression.use_vector_expression
-
-
 def _require_hook_bool(raw_value: Any, option_name: str) -> bool:
     """读取 Hook 返回的布尔值，并拒绝不符合协议的类型。"""
 
@@ -110,16 +106,6 @@ async def _invoke_before_post_process_hook(
     return reply_text, post_process_options
 
 
-async def _run_expression_selector(tool_ctx: BuiltinToolRuntimeContext, system_prompt: str) -> str:
-    """运行 replyer 侧表达方式选择子代理，并返回文本结果。"""
-    response = await tool_ctx.runtime.run_sub_agent(
-        context_message_limit=10,
-        system_prompt=system_prompt,
-        request_kind="expression_selector",
-    )
-    return (response.content or "").strip()
-
-
 def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec:
     """获取 reply 工具声明。"""
 
@@ -141,42 +127,6 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
             "enum": ["简短表达", "正常回复", "长回复"],
         },
     }
-    if _use_expression_intent():
-        properties["expression_intent"] = {
-            "type": "object",
-            "description": (
-                "可选。给 replyer 表达方式选择使用的结构化意图，不是回复正文。"
-                "当这次回复需要特定语气、场景或话术时填写，避免表达选择只按关键词匹配。"
-            ),
-            "properties": {
-                "focus": {
-                    "type": "string",
-                    "description": "本次表达主要应该贴合的目标消息、片段或话题。",
-                },
-                "reply_act": {
-                    "type": "string",
-                    "description": "这次回复要完成的动作，例如澄清、安抚、调侃、追问、解释边界。",
-                },
-                "scene": {
-                    "type": "string",
-                    "description": "当前表达场景，例如技术排查、截图分享、撒娇玩笑、价格询问。",
-                },
-                "tone": {
-                    "type": "string",
-                    "description": "期望语气，例如轻松、可靠、吐槽、委婉、简短肯定。",
-                },
-                "prefer": {
-                    "type": "array",
-                    "description": "优先考虑的表达类型或话术倾向。",
-                    "items": {"type": "string"},
-                },
-                "avoid": {
-                    "type": "array",
-                    "description": "需要避免的表达类型、误判方向或不该注入的具体结论。",
-                    "items": {"type": "string"},
-                },
-            },
-        }
     properties["attach_pic"] = {
         "type": "array",
         "description": (
@@ -469,8 +419,6 @@ async def execute_reply(
         for key, value in invocation_arguments.items()
         if key not in _REPLY_TOOL_INTERNAL_ARGUMENTS
     }
-    if not _use_expression_intent():
-        reply_tool_args.pop("expression_intent", None)
     engine = getattr(tool_ctx, "engine", None)
     reply_tool_args = _merge_planner_turn_context(
         reply_tool_args,
@@ -580,10 +528,6 @@ async def execute_reply(
                 )
             ),
             reply_tool_args=reply_tool_args,
-            sub_agent_runner=lambda system_prompt: _run_expression_selector(
-                tool_ctx,
-                system_prompt,
-            ),
             log_reply=False,
         )
         if supplement_runner is None:
@@ -792,7 +736,6 @@ async def execute_reply(
                     processed_plain_text=segment,
                     set_reply=segment_set_quote,
                     reply_message=segment_reply_message,
-                    selected_expressions=reply_result.selected_expression_ids or None,
                     typing=index > 0,
                     sync_to_maisaka_history=True,
                     maisaka_source_kind="guided_reply",

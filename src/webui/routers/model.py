@@ -588,7 +588,6 @@ def _build_replyer_test_context_factory() -> Callable[[BaseClient], List[Context
     prompt = load_prompt(
         "retro_replyer",
         extra_info_block="",
-        expression_habits_block="",
         bot_name="麦麦",
         time_block="现在是周末下午。",
         dialogue_prompt="小明：终于忙完了，准备出去散散步\n小红：今天阳光不错，正好出去透透气",

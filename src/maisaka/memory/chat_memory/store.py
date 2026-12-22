@@ -6,13 +6,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 from typing import Any
+import json
 import math
 import re
 import sqlite3
+import time
 
 import numpy as np
 
 from src.common.paths import get_instance_root
+from .lexicon import (
+    build_canonical_lore_document,
+    clean_lore_tags as clean_lore_tags,
+    lore_fields,
+    migrate_lexicon,
+    normalize_lore_key,
+    resolve_lore_rows,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS compartments (
@@ -65,18 +75,21 @@ CREATE TABLE IF NOT EXISTS session_meta (
 _TOKENS_RE = re.compile(r"[a-zA-Z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 _MEMORY_ROWS = """
     SELECT 'person_memory' AS target_type, id, person_name AS title, content, status,
-           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts
+           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts,
+           category AS kind, '[]' AS aliases_json, '[]' AS visual_cues_json, '' AS usage_example,
+           NULL AS confidence, 0 AS needs_review
     FROM person_memories WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
     SELECT 'group_lore', id, title, content, status,
-           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts
+           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts,
+           kind, aliases_json, visual_cues_json, usage_example, confidence, needs_review
     FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
-    SELECT 'compartment', id, title, p1, 'active', end_ts AS ref_ts
+    SELECT 'compartment', id, title, p1, 'active', end_ts AS ref_ts, NULL, '[]', '[]', '', NULL, 0
     FROM compartments WHERE session_id = ?
 """
 _CAP_ORDER = "importance DESC, seen_count DESC, updated_at DESC, id DESC"
-_DECAY_PER_DAY = {"CORE": 0.05, "BANTER": 0.45, "group_lore": 0.35}
+_DECAY_PER_DAY = {"CORE": 0.05, "BANTER": 0.45, "slang": 0.08, "meme": 0.12, "gag": 0.45}
 _FREQ_WEIGHT = 6.0
 _PASSIVE_FADE_MIN_AGE_DAYS = 60.0
 _PASSIVE_FADE_FLOOR = 25.0
@@ -120,6 +133,12 @@ type MemoryKey = tuple[str, int]
 type RowData = dict[str, Any]
 
 
+def _index_document(row: sqlite3.Row) -> str:
+    if row["target_type"] == "group_lore":
+        return build_canonical_lore_document(dict(row))
+    return f"{row['title']} {row['content']}"
+
+
 def resolve_db_path(db_path: str) -> Path:
     path = Path(db_path).expanduser()
     return (path if path.is_absolute() else get_instance_root() / path).resolve()
@@ -153,6 +172,8 @@ class ChatMemoryStore:
         try:
             self._db.executescript("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             self._db.executescript(_SCHEMA)
+            with self.transaction() as db:
+                migrate_lexicon(db)
             self._repair_missing_fts()
         except BaseException:
             self._db.close()
@@ -196,18 +217,19 @@ class ChatMemoryStore:
             indexed = {(row[0], row[1]) for row in db.execute("SELECT target_type, target_id FROM memory_fts").fetchall()}
             rows = db.execute(
                 """
-                SELECT 'person_memory' AS target_type, id, session_id, person_name AS title, content
+                SELECT 'person_memory' AS target_type, id, session_id, person_name AS title, content,
+                       NULL AS aliases_json, NULL AS visual_cues_json, NULL AS usage_example
                 FROM person_memories WHERE status IN ('active', 'archived')
                 UNION ALL
-                SELECT 'group_lore', id, session_id, title, content
+                SELECT 'group_lore', id, session_id, title, content, aliases_json, visual_cues_json, usage_example
                 FROM group_lore WHERE status IN ('active', 'archived')
                 UNION ALL
-                SELECT 'compartment', id, session_id, title, p1
+                SELECT 'compartment', id, session_id, title, p1, NULL, NULL, NULL
                 FROM compartments
                 """
             ).fetchall()
             missing = [
-                (row["target_type"], row["id"], row["session_id"], tokenize_for_fts(f"{row['title']} {row['content']}"))
+                (row["target_type"], row["id"], row["session_id"], tokenize_for_fts(_index_document(row)))
                 for row in rows
                 if (row["target_type"], row["id"]) not in indexed
             ]
@@ -265,6 +287,89 @@ class ChatMemoryStore:
     def reindex_text(self, db: sqlite3.Connection, key: MemoryKey, session_id: str, text: str) -> None:
         self._write_fts(db, *key, session_id, text)
         db.execute("DELETE FROM memory_embeddings WHERE target_type = ? AND target_id = ?", key)
+
+    def insert_lore_candidate(
+        self, db: sqlite3.Connection, session_id: str, payload: RowData, *, observed_at: str, source_compartment_id: int
+    ) -> int:
+        return self.insert(db, "lore_candidates", {
+            **lore_fields(payload, {}, merge=False), "session_id": session_id, "observed_at": observed_at,
+            "source_compartment_id": source_compartment_id, "created_at": time.time(),
+        })
+
+    def upsert_group_lore_lexicon(
+        self, db: sqlite3.Connection, session_id: str, action: str, payload: RowData, *, observed_at: str,
+        source_compartment_id: int,
+    ) -> tuple[str, MemoryKey | None, str | None]:
+        if action not in ("create", "revise", "touch"):
+            raise ValueError(f"未知群梗操作：{action}")
+        matches = resolve_lore_rows(db, session_id, payload)
+        if any(row["status"] == "forgotten" for row in matches):
+            return "skipped", None, None
+        if len(matches) > 1 and action != "touch":
+            self.insert_lore_candidate(db, session_id, payload, observed_at=observed_at,
+                                       source_compartment_id=source_compartment_id)
+            return "candidate", None, None
+        if len(matches) != 1 and action != "create":
+            return "skipped", None, None
+        old = dict(matches[0]) if matches else {}
+        provenance = json.loads(old.get("provenance_json", "[]"))
+        if source_compartment_id not in provenance:
+            provenance.append(source_compartment_id)
+        values = {
+            "status": "active", "last_seen_at": observed_at, "seen_count": old.get("seen_count", 0) + 1,
+            "provenance_json": json.dumps(provenance),
+        }
+        if action == "touch":
+            self.update(db, "group_lore", old["id"], values)
+            return "touched", None, None
+        values.update(lore_fields(payload, old, merge=bool(old) and action == "create"))
+        values.update(needs_review=1, updated_at=observed_at)
+        if old:
+            row_id = old["id"]
+            self.update(db, "group_lore", row_id, values)
+        else:
+            values.update(session_id=session_id, canonical_key=normalize_lore_key(values["title"]))
+            row_id = self.insert(db, "group_lore", values)
+        key = ("group_lore", row_id)
+        document = build_canonical_lore_document(values)
+        self.reindex_text(db, key, session_id, document)
+        return "revised" if old else "created", key, document
+
+    def _exact_lore(self, session_id: str, text: str, *, active_only: bool) -> list[RowData]:
+        needle = normalize_lore_key(text)
+        minimum = 2 if active_only else 1
+        if len(needle) < minimum:
+            return []
+        status = "status = 'active'" if active_only else "status IN ('active', 'archived')"
+        rows = self.rows(f"SELECT * FROM group_lore WHERE session_id = ? AND {status} ORDER BY {_CAP_ORDER}", (session_id,))
+        found = []
+        for row in rows:
+            terms = [normalize_lore_key(row["title"]), *map(normalize_lore_key, json.loads(row["aliases_json"]))]
+            if not active_only:
+                terms.append(row["canonical_key"])
+            length = max((len(term) for term in terms if len(term) >= minimum and term in needle), default=0)
+            if length:
+                found.append((length, dict(row)))
+        return [item for _, item in sorted(found, key=lambda match: -match[0])]
+
+    def find_exact_lore_matches(self, session_id: str, text: str, limit: int = 2) -> list[RowData]:
+        return self._exact_lore(session_id, text, active_only=True)[:limit]
+
+    def match_lore_for_text(self, session_id: str, text: str, limit: int = 5) -> list[RowData]:
+        exact = self._exact_lore(session_id, text, active_only=False)[:limit]
+        if len(exact) == limit:
+            return exact
+        tokens = dict.fromkeys(tokenize_for_fts(text).split())
+        if not tokens:
+            return exact
+        query = " OR ".join(f'"{token}"' for token in tokens)
+        rows = self.rows(
+            "SELECT t.* FROM memory_fts f JOIN group_lore t ON f.target_type = 'group_lore' AND f.target_id = t.id "
+            "WHERE f.memory_fts MATCH ? AND f.session_id = ? AND t.session_id = ? AND t.status IN ('active','archived') "
+            "ORDER BY f.rank, f.rowid LIMIT ?", (query, session_id, session_id, limit),
+        )
+        seen = {row["id"] for row in exact}
+        return (exact + [dict(row) for row in rows if row["id"] not in seen])[:limit]
 
     def sync_person_name_in_tx(
         self, db: sqlite3.Connection, session_id: str, person_id: str, person_name: str
@@ -389,7 +494,7 @@ class ChatMemoryStore:
         if ids := grouped.get("group_lore"):
             binds = ", ".join("?" for _ in ids)
             rows = self.rows(
-                f"SELECT id, title, content, importance, seen_count, status, last_seen_at, updated_at "
+                f"SELECT * "
                 f"FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived') AND id IN ({binds})",
                 (session_id, *ids),
             )
@@ -463,7 +568,7 @@ class ChatMemoryStore:
             params.append(end_iso)
         order = f"status = 'active' DESC, {_CAP_ORDER}" if include_archived else _CAP_ORDER
         rows = self.rows(
-            f"SELECT id, title, content, importance, seen_count, status, last_seen_at, updated_at "
+            f"SELECT * "
             f"FROM group_lore WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
             (*params, limit),
         )
@@ -571,7 +676,6 @@ class ChatMemoryStore:
     def _select_archive_ids(
         rows: Sequence[sqlite3.Row],
         *,
-        kind: str,
         cap: int,
         ref_now: datetime,
         allow_passive_fade: bool,
@@ -579,7 +683,7 @@ class ChatMemoryStore:
         scored = []
         for row in rows:
             ref_ts = row["last_seen_at"] or row["updated_at"]
-            score = effective_strength(row["importance"], row["seen_count"], ref_ts, kind=kind, now=ref_now)
+            score = effective_strength(row["importance"], row["seen_count"], ref_ts, kind=row["kind"], now=ref_now)
             age = memory_age_days(ref_ts, ref_now)
             scored.append((score, age, row))
         scored.sort(
@@ -609,12 +713,12 @@ class ChatMemoryStore:
         now: datetime | None = None,
     ) -> int:
         person_rows = db.execute(
-            "SELECT id, person_id, category, importance, seen_count, last_seen_at, updated_at "
+            "SELECT id, person_id, category AS kind, importance, seen_count, last_seen_at, updated_at "
             "FROM person_memories WHERE session_id = ? AND status = 'active'",
             (session_id,),
         ).fetchall()
         lore_rows = db.execute(
-            "SELECT id, importance, seen_count, last_seen_at, updated_at "
+            "SELECT id, kind, importance, seen_count, last_seen_at, updated_at "
             "FROM group_lore WHERE session_id = ? AND status = 'active'",
             (session_id,),
         ).fetchall()
@@ -622,14 +726,13 @@ class ChatMemoryStore:
 
         grouped_people: dict[tuple[str, str], list[sqlite3.Row]] = {}
         for row in person_rows:
-            grouped_people.setdefault((row["person_id"], row["category"]), []).append(row)
+            grouped_people.setdefault((row["person_id"], row["kind"]), []).append(row)
 
         archive_person_ids: list[int] = []
         for (_pid, category), items in grouped_people.items():
             archive_person_ids.extend(
                 self._select_archive_ids(
                     items,
-                    kind=category,
                     cap=core if category == "CORE" else banter,
                     ref_now=ref_now,
                     allow_passive_fade=category != "CORE",
@@ -637,7 +740,6 @@ class ChatMemoryStore:
             )
         archive_lore_ids = self._select_archive_ids(
             lore_rows,
-            kind="group_lore",
             cap=lore,
             ref_now=ref_now,
             allow_passive_fade=True,
@@ -710,7 +812,7 @@ class ChatMemoryStore:
     def missing_embedding_items(self, session_id: str) -> list[tuple[MemoryKey, str]]:
         rows = self.rows(
             f"""
-            SELECT m.target_type, m.id, m.title, m.content
+            SELECT m.*
             FROM ({_MEMORY_ROWS}) AS m
             WHERE NOT EXISTS (
                 SELECT 1 FROM memory_embeddings AS e
@@ -719,7 +821,7 @@ class ChatMemoryStore:
             """,
             (session_id, session_id, session_id, session_id),
         )
-        return [((row["target_type"], row["id"]), f"{row['title']} {row['content']}") for row in rows]
+        return [((row["target_type"], row["id"]), _index_document(row)) for row in rows]
 
     def compartment_ranges(self, session_id: str) -> list[tuple[float, float]]:
         from datetime import datetime
@@ -737,6 +839,8 @@ class ChatMemoryStore:
             FROM (
                 SELECT session_id, created_at FROM person_candidates WHERE status = 'pending'
                 UNION ALL SELECT session_id, created_at FROM lore_candidates WHERE status = 'pending'
+                UNION ALL SELECT session_id, unixepoch(updated_at) FROM group_lore
+                WHERE status = 'active' AND needs_review = 1
             ) AS pending LEFT JOIN session_meta USING (session_id)
             GROUP BY pending.session_id
         """)

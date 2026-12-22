@@ -99,6 +99,7 @@ def summary(people=(), lore=()):
         "compartment": {"title": "爬山", "p1": f"聊周末爬山 {EMAIL}", "p2": PHONE, "p4": ID_CARD},
         "person_candidates": list(people),
         "lore_candidates": list(lore),
+        "lore_updates": [],
     }
 
 
@@ -236,7 +237,7 @@ async def test_historian_windows_and_bot_privacy(store, cfg, monkeypatch):
     windows = segment_windows(messages, cfg)
     assert [len(window) for window in windows] == [10, 5, 1]
     await Historian(store, cfg).process_window(SID, windows[0])
-    assert llm[0][3][1]["uid"] == "[BOT]"
+    assert llm[0][3]["messages"][1]["uid"] == "[BOT]"
     candidates = store.rows("SELECT person_id, content, tone_tag FROM person_candidates")
     assert [tuple(row) for row in candidates] == [("a", "忘带登山鞋 [已隐去]", "self_deprecation")]
     assert tuple(store.rows("SELECT p2, p4, msg_count FROM compartments")[0]) == ("[已隐去]", "[已隐去]", 10)
@@ -296,6 +297,7 @@ async def test_incremental_dreamer(store, cfg, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_dreamer_caps(store, cfg, monkeypatch):
+    cfg.max_group_lore = 24
     set_embeddings(monkeypatch)
     add_candidates(store, count=8)
     add_candidates(store, count=13, kind="banter")
@@ -308,7 +310,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
                     action="ADD",
                     candidate_ids=[c["id"]],
                     category=c.get("kind", "").upper(),
-                    title=c.get("title", ""),
+                    title=f"{c['title']}{c['id']}" if "title" in c else "",
                     content=c["content"] * 25,
                     importance=c["id"],
                 )
@@ -320,7 +322,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
     stats = await Dreamer(store, cfg).run(SID)
     assert (stats["promoted"], stats["archived"]) == (47, 5)
     counts = store.get_stats(SID)
-    assert (counts["active_core"], counts["active_banter"], counts["active_lore"]) == (6, 12, 24)
+    assert (counts["active_core"], counts["active_banter"], counts["active_lore"]) == (6, 12, cfg.max_group_lore)
     assert (counts["archived_memories"], counts["embeddings"]) == (3, 47)
     assert store.rows("SELECT count(*) FROM group_lore WHERE status = 'archived'")[0][0] == 2
     assert [
@@ -334,7 +336,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
     banter = store.rows("SELECT content FROM person_memories WHERE category = 'BANTER'")
     assert all(len(row[0]) <= 56 and row[0].endswith("[梗]") for row in banter)
     lore = store.rows("SELECT content FROM group_lore")
-    assert all(len(row[0]) <= 64 for row in lore)
+    assert all(len(row[0]) == 96 for row in lore)
     # 归档的群共梗继续保留冷库索引，不因归档而丢失可检索性。
     assert len(
         store.rows("""
@@ -489,9 +491,12 @@ def test_focus_augments_and_limits_text():
             message("机器人说的话", uid="bot", ts=TS - 0.5),
         ],
     )
-    assert query == "爬山装备 和小李去爬山 徒步鞋要防滑"
+    assert query == "爬山装备 鞋 和小李去爬山 徒步鞋要防滑"
     assert len(retriever.build_focus_query(message("登山" * 200), (), ())) == 240
-    assert retriever.build_focus_query(message("爬山"), (), [message("上次的爬山装备", ts=TS - 1)]) == ""
+    assert (
+        retriever.build_focus_query(message("爬山"), (), [message("上次的爬山装备", ts=TS - 1)])
+        == "爬山 上次的爬山装备"
+    )
     mixed = "哈" * 200 + "周末爬山"
     assert retriever.build_focus_query(message(mixed), (), ()) == mixed
 
@@ -591,10 +596,10 @@ async def test_service_lifecycle_reload_and_nonblocking_ingestion(cfg, monkeypat
     llm = set_llm(monkeypatch, lambda args: summary())
     original = Historian.summarize
 
-    async def gated(self, session_id, window):
+    async def gated(self, session_id, window, **kwargs):
         started.set()
         await resume.wait()
-        return await original(self, session_id, window)
+        return await original(self, session_id, window, **kwargs)
 
     monkeypatch.setattr(Historian, "summarize", gated)
     set_embeddings(monkeypatch)
@@ -644,7 +649,7 @@ async def test_timer_flushes_window_and_schedules_dream(cfg, monkeypatch, runnin
     candidate = dict(uid="a", kind="core", content="昵称a 周末去爬山", tone_tag="fact")
 
     def plan(args):
-        if isinstance(args[3], list):
+        if "messages" in args[3]:
             return summary([candidate])
         consumed.set()
         return {
@@ -705,12 +710,12 @@ async def test_poison_window_drops_after_three_failures(cfg, monkeypatch, runnin
     runtime = running._runtime
     attempts = 0
 
-    async def flaky_summarize(self, session_id, window):
+    async def flaky_summarize(self, session_id, window, **kwargs):
         nonlocal attempts
         attempts += 1
         if window[0].text == "毒丸窗口":
             raise RuntimeError("bad json")
-        return await original(self, session_id, window)
+        return await original(self, session_id, window, **kwargs)
 
     original = Historian.summarize
     monkeypatch.setattr(Historian, "summarize", flaky_summarize)
@@ -1443,7 +1448,7 @@ def test_admin_enforces_caps_on_create_and_restore(store):
     l2 = admin.create("group_lore", {"session_id": SID, "title": "低分梗", "content": "内容2", "importance": 40})
     assert l1.row["status"] == "active"
     assert l2.row["status"] == "archived"
-    assert l2.items == [(("group_lore", l2.row["id"]), "低分梗 内容2")]
+    assert l2.items == [(("group_lore", l2.row["id"]), "term: 低分梗\ndefinition: 内容2")]
     restored = admin.set_status("group_lore", l2.row["id"], "active")
     assert restored.row["status"] == "archived"
     assert restored.items == []

@@ -464,7 +464,6 @@ def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypa
         reply_message=None,
         reply_reason="",
         reply_reference=merged["reply_reference"],
-        expression_habits="",
         reply_requirements="",
         extra_info_block="",
         tool_facts_block=merged["_tool_facts_block"],

@@ -26,7 +26,6 @@ class DocumentReplyGenerator(MaisakaReplyGenerator):
         chat_history: List[LLMContextMessage],
         reply_message: Optional[SessionMessage],
         reply_reason: str,
-        expression_habits: str = "",
         reply_requirements: str = "",
         stream_id: Optional[str] = None,
         enable_visual_message: bool = False,
@@ -40,7 +39,7 @@ class DocumentReplyGenerator(MaisakaReplyGenerator):
         )
         system_prompt = self._load_prompt(
             "maisaka_replyer_document", identity=self._build_personality_prompt(),
-            reply_style=self._select_reply_style(), expression_habits=expression_habits,
+            reply_style=self._select_reply_style(),
         )
         return [
             ContextItemBuilder().set_role(RoleType.System).add_text_content(system_prompt).build(),

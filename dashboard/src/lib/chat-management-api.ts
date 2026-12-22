@@ -17,29 +17,10 @@ export interface ChatStream {
   group_id: string | null
   group_name: string | null
   message_count: number
-  expression_count: number
-  jargon_count: number
   created_at: number | null
   last_active_at: number | null
   latest_message: string
   latest_message_at: number | null
-}
-
-export interface ChatConfigRule {
-  platform: string
-  item_id: string
-  type: ChatStreamType | string
-  use?: boolean
-  learn?: boolean
-  is_default?: boolean
-  is_platform_default?: boolean
-  is_wildcard?: boolean
-}
-
-export interface ChatLearningStatus {
-  use: boolean
-  learn: boolean
-  matched_rule: ChatConfigRule | null
 }
 
 export interface ChatTalkFrequencyRule {
@@ -189,8 +170,6 @@ export interface ChatStreamDetail {
   target_id: string
   group_id: string | null
   user_id: string | null
-  expression: ChatLearningStatus
-  jargon: ChatLearningStatus
   talk_frequency: ChatTalkFrequencyDetail
   private_reply: ChatPrivateReplyDetail | null
   prompts: ChatPromptDetail
@@ -239,11 +218,6 @@ export interface ChatStreamDeleteResult {
   success: boolean
   session_id: string
   deleted_total: number
-  jargons?: {
-    deleted: number
-    unlinked: number
-    removed_refs: number
-  }
   items: ChatStreamDeleteItem[]
 }
 
@@ -251,11 +225,6 @@ interface UpdateTalkFrequencyPayload {
   previous_time?: string | null
   time: string
   value: number
-}
-
-interface UpdateLearningPayload {
-  use: boolean
-  learn: boolean
 }
 
 interface UpdateChatPromptPayload {
@@ -384,24 +353,6 @@ export async function deleteChatStreamTalkFrequency(
     {
       query: { time },
       errorMessage: '删除发言频率规则失败',
-    }
-  )
-  if (!result.detail) {
-    throw new Error('聊天流详情为空')
-  }
-  return result.detail
-}
-
-export async function updateChatStreamLearning(
-  sessionId: string,
-  kind: 'expression' | 'jargon',
-  payload: UpdateLearningPayload
-): Promise<ChatStreamDetail> {
-  const result = await backendApi.put<ChatStreamDetailResponse>(
-    `/api/chat/sessions/${encodeURIComponent(sessionId)}/learning/${kind}`,
-    {
-      body: payload,
-      errorMessage: '保存学习配置失败',
     }
   )
   if (!result.detail) {

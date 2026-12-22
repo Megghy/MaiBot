@@ -16,7 +16,7 @@ from src.services.bot_account_service import is_bot_self
 
 from .admin import ChatMemoryAdmin
 from .dreamer import Dreamer
-from .historian import Historian, MemoryMessage, WindowBuffer, index_embeddings, message_timestamp
+from .historian import HISTORIAN_OVERLAP_LIMIT, Historian, MemoryMessage, WindowBuffer, index_embeddings, message_timestamp
 from .prompts import clean_text
 from .retriever import Retriever
 from .store import ChatMemoryStore, resolve_db_path
@@ -89,6 +89,7 @@ class _Runtime:
         self.retriever = Retriever(store, cfg)
         self.buffers: dict[str, WindowBuffer] = {}
         self.windows: dict[str, deque[list[MemoryMessage]]] = defaultdict(deque)
+        self.last_historian_tail: dict[str, list[MemoryMessage]] = {}
         self.historian_tasks: dict[str, asyncio.Task[None]] = {}
         self.dream_tasks: dict[str, asyncio.Task[dict[str, int]]] = {}
         self.wake = asyncio.Event()
@@ -154,6 +155,7 @@ class _Runtime:
             await asyncio.gather(dream, return_exceptions=True)
         self.buffers.pop(session_id, None)
         self.windows.pop(session_id, None)
+        self.last_historian_tail.pop(session_id, None)
         self.window_failures.pop(session_id, None)
         self.window_retry_after.pop(session_id, None)
         self.retry_after.pop(session_id, None)
@@ -179,9 +181,12 @@ class _Runtime:
         try:
             while queue:
                 historian = Historian(self.store, self.cfg)
+                window = queue[0]
                 try:
-                    summary = await historian.summarize(session_id, queue[0])
-                    item = await asyncio.to_thread(historian.commit, session_id, summary)
+                    summary = await historian.summarize(
+                        session_id, window, overlap_context=self.last_historian_tail.get(session_id, ())
+                    )
+                    items = await asyncio.to_thread(historian.commit, session_id, summary)
                 except Exception as exc:
                     failures = self.window_failures.get(session_id, 0) + 1
                     detail = f": {msg}" if (msg := " ".join(str(exc).split())[:160]) else ""
@@ -200,9 +205,12 @@ class _Runtime:
                     )
                     return
                 queue.popleft()
+                self.last_historian_tail[session_id] = [
+                    *self.last_historian_tail.get(session_id, ()), *window
+                ][-HISTORIAN_OVERLAP_LIMIT:]
                 self.window_failures.pop(session_id, None)
                 self.window_retry_after.pop(session_id, None)
-                await index_embeddings(self.store, self.cfg, session_id, [item])
+                await index_embeddings(self.store, self.cfg, session_id, items)
                 self.retriever.invalidate(session_id)
                 self.wake.set()
         finally:

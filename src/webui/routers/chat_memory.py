@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, List, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -11,14 +11,24 @@ from src.chat.message_receive.chat_manager import chat_manager
 from src.common.database.database import get_db_session
 from src.common.database.database_model import ChatSession
 from src.config.config import global_config
-from src.maisaka.memory.chat_memory.admin import CandidateConflictError, ChatMemoryAdmin, MissingRowError
+from src.maisaka.memory.chat_memory.admin import (
+    CandidateConflictError,
+    ChatMemoryAdmin,
+    LoreConflictError,
+    LoreTitleError,
+    MissingRowError,
+)
 from src.maisaka.memory.chat_memory.historian import index_embeddings
 from src.maisaka.memory.chat_memory.service import ChatMemoryDisabledError, chat_memory_service
 from src.maisaka.memory.chat_memory.store import resolve_db_path
 from src.webui.dependencies import require_auth
-from src.webui.routers.jargon import build_session_display_name_cache
+from src.webui.session_display import build_session_display_name_cache
 
 router = APIRouter(prefix="/chat-memory", tags=["chat-memory"], dependencies=[Depends(require_auth)])
+
+LoreKind = Literal["slang", "meme", "gag"]
+LoreTerm = Annotated[str, Field(min_length=1, max_length=32)]
+LoreTags = Annotated[List[LoreTerm], Field(max_length=8)]
 
 
 class PersonCreate(BaseModel):
@@ -39,14 +49,22 @@ class PersonPatch(BaseModel):
 
 class LoreCreate(BaseModel):
     session_id: str = Field(..., min_length=1)
+    kind: LoreKind = "gag"
     title: str = Field(..., min_length=1, max_length=48)
-    content: str = Field(..., min_length=1, max_length=48)
+    content: str = Field(..., min_length=1, max_length=96)
+    aliases: LoreTags = Field(default_factory=list)
+    visual_cues: LoreTags = Field(default_factory=list)
+    usage_example: str = Field("", max_length=120)
     importance: int = Field(60, ge=0, le=100)
 
 
 class LorePatch(BaseModel):
+    kind: LoreKind | None = None
     title: str | None = Field(None, min_length=1, max_length=48)
-    content: str | None = Field(None, min_length=1, max_length=48)
+    content: str | None = Field(None, min_length=1, max_length=96)
+    aliases: LoreTags | None = None
+    visual_cues: LoreTags | None = None
+    usage_example: str | None = Field(None, max_length=120)
     importance: int | None = Field(None, ge=0, le=100)
 
 
@@ -96,6 +114,10 @@ async def _write(target_type: str, row_id: int | None, values: dict[str, Any]) -
             result = await asyncio.to_thread(admin.update, target_type, row_id, values)
     except MissingRowError as exc:
         raise _missing() from exc
+    except LoreConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LoreTitleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     runtime.retriever.invalidate(result.session_id)
     await index_embeddings(runtime.store, runtime.cfg, result.session_id, result.items)
     return result.row
@@ -161,8 +183,15 @@ def person_memories(session_id: str, person_id: str | None = None, category: Lit
 
 
 @router.get("/lore")
-def lore(session_id: str, status: Literal["active", "archived"] | None = None, search: str = "", page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)):
-    items, total = _admin().lore(session_id, status, search, page, page_size)
+def lore(
+    session_id: str,
+    status: Literal["active", "archived"] | None = None,
+    search: str = "",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    kind: LoreKind | None = None,
+):
+    items, total = _admin().lore(session_id, status, search, page, page_size, kind=kind)
     return {"items": items, "total": total}
 
 

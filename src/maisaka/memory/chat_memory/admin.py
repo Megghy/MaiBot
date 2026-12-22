@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Tuple
 import json
 import sqlite3
-from typing import Any
 
+from .lexicon import build_canonical_lore_document, clean_lore_tags, normalize_lore_key
 from .store import ChatMemoryStore, MemoryKey
 
 _TABLES = {"person_memory": "person_memories", "group_lore": "group_lore", "compartment": "compartments"}
@@ -19,6 +20,14 @@ class CandidateConflictError(ValueError):
     pass
 
 
+class LoreConflictError(ValueError):
+    pass
+
+
+class LoreTitleError(ValueError):
+    pass
+
+
 @dataclass(slots=True)
 class Mutation:
     row: dict[str, Any]
@@ -28,10 +37,39 @@ class Mutation:
 
 def _row_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
-    if "participants_json" in result:
-        result["participants"] = json.loads(result.pop("participants_json"))
-    if "provenance_json" in result:
-        result["provenance"] = json.loads(result.pop("provenance_json"))
+    for field in ("participants", "provenance", "aliases", "visual_cues"):
+        column = f"{field}_json"
+        if column in result:
+            result[field] = json.loads(result.pop(column))
+    return result
+
+
+def _candidate_dict(row: sqlite3.Row, kind: str) -> Dict[str, Any]:
+    item = _row_dict(row)
+    item["category" if kind == "person" else "lore_kind"] = item["kind"]
+    item["kind"] = kind
+    return item
+
+
+def _lore_values(
+    db: sqlite3.Connection, session_id: str, values: Dict[str, Any], previous: sqlite3.Row | None = None,
+) -> Dict[str, Any]:
+    result = dict(values)
+    if "title" in result:
+        key = normalize_lore_key(result["title"])
+        if not key:
+            raise LoreTitleError("群梗标题需要包含可检索的文字")
+        if previous is None or key != normalize_lore_key(previous["title"]):
+            existing = db.execute(
+                "SELECT id FROM group_lore WHERE session_id = ? AND canonical_key = ?",
+                (session_id, key),
+            ).fetchone()
+            if existing is not None and (previous is None or existing["id"] != previous["id"]):
+                raise LoreConflictError("本会话已存在同名群梗")
+            result["canonical_key"] = key
+    for field in ("aliases", "visual_cues"):
+        if field in result:
+            result[f"{field}_json"] = json.dumps(clean_lore_tags(result.pop(field)), ensure_ascii=False)
     return result
 
 
@@ -135,16 +173,24 @@ class ChatMemoryAdmin:
 
     def lore(
         self, session_id: str, status: str | None, search: str, page: int, page_size: int,
-    ) -> tuple[list[dict[str, Any]], int]:
+        *, kind: str | None = None,
+    ) -> Tuple[List[Dict[str, Any]], int]:
         where, params = ["session_id = ?"], [session_id]
         if status is not None:
             where.append("status = ?")
             params.append(status)
         else:
             where.append("status != 'forgotten'")
+        if kind is not None:
+            where.append("kind = ?")
+            params.append(kind)
         if search:
-            where.append("(title LIKE ? COLLATE NOCASE OR content LIKE ? COLLATE NOCASE)")
-            params.extend((f"%{search}%", f"%{search}%"))
+            where.append(
+                "(title LIKE ? OR content LIKE ? OR usage_example LIKE ? "
+                "OR EXISTS (SELECT 1 FROM json_each(aliases_json) WHERE value LIKE ?) "
+                "OR EXISTS (SELECT 1 FROM json_each(visual_cues_json) WHERE value LIKE ?))"
+            )
+            params.extend([f"%{search}%"] * 5)
         return self._page(
             "group_lore", " AND ".join(where), params,
             "status = 'active' DESC, importance DESC, seen_count DESC, updated_at DESC, id DESC",
@@ -178,13 +224,7 @@ class ChatMemoryAdmin:
             for row in self.store.rows(
                 f"SELECT * FROM {table} WHERE {condition} ORDER BY observed_at DESC, id DESC", params
             ):
-                item = _row_dict(row)
-                if item_kind == "person":
-                    item["category"] = item.pop("kind")
-                    item["kind"] = "person"
-                else:
-                    item["kind"] = "lore"
-                items.append(item)
+                items.append(_candidate_dict(row, item_kind))
         items.sort(key=lambda item: (item["observed_at"], item["id"]), reverse=True)
         total = len(items)
         offset = (page - 1) * page_size
@@ -201,6 +241,8 @@ class ChatMemoryAdmin:
         else:
             raise ValueError(f"Unsupported create target: {target_type}")
         with self.store.transaction() as db:
+            if target_type == "group_lore":
+                values = _lore_values(db, values["session_id"], values)
             row_id = self.store.insert(db, table, values)
             row = db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
             session_id = row["session_id"]
@@ -218,6 +260,8 @@ class ChatMemoryAdmin:
             if row is None:
                 raise MissingRowError
             session_id = row["session_id"]
+            if target_type == "group_lore":
+                values = _lore_values(db, session_id, values, row)
             values["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             self.store.update(db, table, row_id, values)
             updated = db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
@@ -302,6 +346,7 @@ class ChatMemoryAdmin:
             values = {"content": clean_content, "updated_at": now}
             if target_type == "group_lore" and clean_title:
                 values["title"] = clean_title
+                values = _lore_values(db, session_id, values, row)
             self.store.update(db, table, row_id, values)
             updated = db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
             key, text = self._memory_text(target_type, updated)
@@ -363,11 +408,7 @@ class ChatMemoryAdmin:
                 raise CandidateConflictError
             db.execute(f"UPDATE {table} SET status = 'dropped' WHERE id = ?", (row_id,))
             updated = db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
-            result = _row_dict(updated)
-            if kind == "person":
-                result["category"] = result.pop("kind")
-            result["kind"] = kind
-            return Mutation(result, row["session_id"], [])
+            return Mutation(_candidate_dict(updated, kind), row["session_id"], [])
 
     def edit_compartment(self, row_id: int, values: dict[str, Any]) -> Mutation:
         with self.store.transaction() as db:
@@ -384,6 +425,7 @@ class ChatMemoryAdmin:
 
     @staticmethod
     def _memory_text(target_type: str, row: sqlite3.Row) -> tuple[MemoryKey, str]:
-        title = row["person_name"] if target_type == "person_memory" else row["title"]
         key = (target_type, row["id"])
-        return key, f"{title} {row['content']}"
+        if target_type == "group_lore":
+            return key, build_canonical_lore_document(dict(row))
+        return key, f"{row['person_name']} {row['content']}"

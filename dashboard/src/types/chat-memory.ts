@@ -92,11 +92,18 @@ export interface ChatMemoryPersonMemory {
   provenance: number[]
 }
 
+export type ChatMemoryLoreKind = 'slang' | 'meme' | 'gag'
+
 export interface ChatMemoryLore {
   id: number
   session_id: string
+  kind: ChatMemoryLoreKind
   title: string
   content: string
+  aliases: string[]
+  visual_cues: string[]
+  usage_example: string
+  confidence: number
   importance: number
   seen_count: number
   status: ChatMemoryStatusValue
@@ -123,6 +130,11 @@ export interface ChatMemoryPersonCandidate {
 export interface ChatMemoryLoreCandidate {
   id: number
   kind: 'lore'
+  lore_kind?: ChatMemoryLoreKind
+  aliases?: string[]
+  visual_cues?: string[]
+  usage_example?: string
+  confidence?: number
   title: string
   content: string
   importance: number

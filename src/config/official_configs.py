@@ -1324,271 +1324,7 @@ class ChatStreamGroup(ConfigBase):
 
 
 
-class LearningItem(ConfigBase):
-    platform: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "平台",
-                "en_US": "Platform",
-                "ja_JP": "プラットフォーム",
-            },
-            "x-widget": "input",
-        },
-    )
-    """平台，与ID一起留空表示全局"""
-
-    item_id: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "聊天流 ID",
-                "en_US": "Chat stream ID",
-                "ja_JP": "チャットストリーム ID",
-            },
-            "x-widget": "input",
-        },
-    )
-    """要单独配置的群号或用户 ID；留空表示默认规则。"""
-
-    type: Literal["group", "private"] = Field(
-        default="group",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "聊天类型",
-                "en_US": "Chat type",
-                "ja_JP": "チャット種別",
-            },
-            "x-widget": "select",
-            "x-option-descriptions": RULE_TYPE_OPTION_DESCRIPTIONS,
-        },
-    )
-    """这条规则作用于群聊还是私聊。"""
-
-    use: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "使用",
-                "en_US": "Use",
-                "ja_JP": "使用",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否在这个聊天里使用已学到的内容。"""
-
-    learn: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "学习",
-                "en_US": "Learn",
-                "ja_JP": "学習",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否从这个聊天里继续学习新内容。"""
-
-
 ExperimentalConfig.model_rebuild()
-
-
-class LearningBlacklistUser(ConfigBase):
-    """按平台和用户 ID 精确匹配学习来源，不影响正常聊天。"""
-
-    platform: str = Field(min_length=1, pattern=r"^\S+$", json_schema_extra={"label": "平台"})
-    user_id: str = Field(min_length=1, pattern=r"^\S+$", json_schema_extra={"label": "用户 ID"})
-
-
-class ExpressionConfig(ConfigBase):
-    """表达配置类"""
-
-    __ui_label__ = "学习"
-    __ui_order__ = 40
-    __ui_use_subtabs__ = True
-    __ui_sub_label__ = "表达"
-
-    expression_checked_only: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "仅使用精选表达",
-                "en_US": "Use only curated expressions",
-                "ja_JP": "厳選した表現のみを使用",
-            },
-            "x-widget": "switch",
-            "x-row": "expression-learning-switches",
-        },
-    )
-    """仅使用人工精选的表达。"""
-
-    expression_self_reflect: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "优化表达方式学习",
-                "en_US": "Optimize expression learning",
-                "ja_JP": "表現学習を最適化",
-            },
-            "x-widget": "switch",
-            "x-row": "expression-learning-switches",
-        },
-    )
-    """写入表达方式前先让 AI 检查，减少学到奇怪内容。"""
-
-    use_vector_expression: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "表达选择",
-                "en_US": "Expression selection",
-                "ja_JP": "表現の選択",
-            },
-            "x-widget": "discrete-slider",
-            "options": ["false", "true"],
-            "x-option-labels": {"false": "快速", "true": "精细"},
-            "x-option-descriptions": {
-                "false": "默认档位。加权随机抽取表达，直接供回复参考，不额外调用选择模型。",
-                "true": "使用向量召回，再由 LLM 按语境筛选，需要配置嵌入模型。",
-            },
-            "advanced": False,
-        },
-    )
-    """表达选择档位：false 为快速，加权随机抽样后直接注入，不额外调用选择 LLM；true 为精细，使用表达意图与嵌入召回，再由 LLM 筛选，需要配置嵌入模型。复古回复不使用表达选择。"""
-
-    expression_vector_index_path: str = Field(
-        default="data/expression_selection/expression_vector_index.json",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "表达向量索引路径",
-                "en_US": "Expression vector index path",
-                "ja_JP": "表現ベクトル索引パス",
-            },
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """向量召回使用的表达索引 JSON；相对路径按项目根目录解析。"""
-
-    expression_vector_candidate_pool_size: int = Field(
-        default=50,
-        ge=1,
-        le=50,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "向量候选上限",
-                "en_US": "Vector candidate limit",
-                "ja_JP": "ベクトル候補上限",
-            },
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """向量召回后最多交给表达方式 LLM 选择的候选数；硬上限为 50。"""
-
-    max_expression_learner: int = Field(
-        default=3,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "表达学习最大并发",
-                "en_US": "Max expression learners",
-                "ja_JP": "表現学習の最大同時実行数",
-            },
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """同时运行的表达学习任务数量；太高可能占用更多资源。"""
-
-    learning_list: list[LearningItem] = Field(
-        default_factory=lambda: [
-            LearningItem(
-                platform="",
-                item_id="",
-                type="group",
-                use=True,
-                learn=True,
-            )
-        ],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "学习配置",
-                "en_US": "Learning settings",
-                "ja_JP": "学習設定",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """配置哪些聊天会学习和使用表达方式；默认规则不够时再单独添加。"""
-
-    expression_groups: list[ChatStreamGroup] = Field(
-        default_factory=list,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "共享共享组",
-                "en_US": "Expression sharing groups",
-                "ja_JP": "表現共有グループ",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_让多个群聊或私聊共享学到的表达方式。"""
-
-    learning_blacklist: List[LearningBlacklistUser] = Field(
-        default_factory=list,
-        json_schema_extra={"label": "学习黑名单", "x-widget": "custom"},
-    )
-    """不学习来源指向这些用户消息的表达；按平台和用户 ID 精确匹配，仍保留聊天上下文。"""
-
-
-class JargonConfig(ConfigBase):
-    """黑话配置类"""
-
-    __ui_parent__ = "expression"
-    __ui_label__ = "黑话"
-    __ui_sub_label__ = "黑话"
-
-    learning_list: list[LearningItem] = Field(
-        default_factory=lambda: [
-            LearningItem(
-                platform="",
-                item_id="",
-                type="group",
-                use=True,
-                learn=True,
-            )
-        ],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "学习配置",
-                "en_US": "Learning settings",
-                "ja_JP": "学習設定",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_配置哪些聊天会学习和使用黑话；默认规则不够时再单独添加。"""
-
-    jargon_groups: list[ChatStreamGroup] = Field(
-        default_factory=list,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "黑话共享组",
-                "en_US": "Jargon sharing groups",
-                "ja_JP": "隠語共有グループ",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_让多个群聊或私聊共享学到的黑话。"""
-
-    learning_blacklist: List[LearningBlacklistUser] = Field(
-        default_factory=list,
-        json_schema_extra={"label": "学习黑名单", "x-widget": "custom"},
-    )
-    """不学习原消息指向这些用户的黑话；按平台和用户 ID 精确匹配，仍保留聊天上下文。"""
 
 
 class VoiceConfig(ConfigBase):
@@ -1669,9 +1405,8 @@ class EmojiCacheCleanupConfig(ConfigBase):
 class EmojiConfig(ConfigBase):
     """表情包配置类"""
 
-    __ui_parent__ = "expression"
     __ui_label__ = "表情包"
-    __ui_sub_label__ = "表情包"
+    __ui_order__ = 40
 
     use_new_send_logic: bool = Field(
         default=False,
@@ -3779,9 +3514,9 @@ class ChatMemoryConfig(ConfigBase):
     """单人活跃互怼/梗素材条目上限（超出后滚动归档保留在底库）。"""
 
     max_group_lore: int = Field(
-        default=24,
+        default=128,
         ge=1,
-        le=60,
+        le=512,
         json_schema_extra={
             "label": {"zh_CN": "单群活跃共梗上限", "en_US": "Max active group lore"},
             "x-widget": "number",
@@ -3843,6 +3578,28 @@ class ChatMemoryConfig(ConfigBase):
         },
     )
     """当 Rerank 关闭或不可用时的余弦相似度最低阈值。"""
+
+    visual_vector_threshold: float = Field(
+        default=0.65,
+        ge=0.0,
+        le=1.0,
+        json_schema_extra={
+            "label": {"zh_CN": "纯图召回向量阈值", "en_US": "Visual recall vector threshold"},
+            "x-widget": "number",
+        },
+    )
+    """纯图召回未命中足够视觉线索时所需的最低向量相似度。"""
+
+    visual_rerank_threshold: float = Field(
+        default=0.78,
+        ge=0.0,
+        le=1.0,
+        json_schema_extra={
+            "label": {"zh_CN": "纯图召回精排阈值", "en_US": "Visual recall rerank threshold"},
+            "x-widget": "number",
+        },
+    )
+    """纯图召回未命中足够视觉线索时所需的最低精排分数。"""
 
     rerank: ChatMemoryRerankConfig = Field(
         default_factory=ChatMemoryRerankConfig,

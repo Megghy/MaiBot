@@ -36,12 +36,12 @@ def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "操作类型：correct 修正内容；forget 遗忘该条记忆（移出召回与检索）。",
+                    "description": "操作类型：correct 修正内容；forget 遗忘该条记忆（移出召回与检索，群梗词条停止自动唤醒）。",
                     "enum": ["correct", "forget"],
                 },
                 "target_type": {
                     "type": "string",
-                    "description": "目标记忆类型：person_memory 熟人记忆；group_lore 群共梗；compartment 历史聊天片段。",
+                    "description": "目标记忆类型：person_memory 熟人记忆；group_lore 群梗、黑话和梗图；compartment 历史聊天片段。",
                     "enum": ["person_memory", "group_lore", "compartment"],
                 },
                 "memory_id": {

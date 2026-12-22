@@ -9,94 +9,6 @@ from src.config.official_configs import PrivateReplyPauseRule
 logger = get_logger("config_utils")
 
 
-class ExpressionConfigUtils:
-    @staticmethod
-    def _find_expression_config_item(session_id: Optional[str] = None):
-        return ChatConfigUtils.find_learning_config_item(global_config.expression.learning_list, session_id)
-
-    @staticmethod
-    def get_expression_config_for_chat(session_id: Optional[str] = None) -> tuple[bool, bool]:
-        # sourcery skip: use-next
-        """
-        根据聊天会话 ID 获取表达配置。
-
-        Args:
-            session_id: 聊天会话 ID，格式为哈希值
-
-        Returns:
-            tuple: (是否使用表达, 是否学习表达)
-        """
-        config_item = ExpressionConfigUtils._find_expression_config_item(session_id)
-        if config_item is None:
-            return True, True
-
-        return (
-            config_item.use,
-            config_item.learn,
-        )
-
-    @staticmethod
-    def _get_stream_id(platform: str, id_str: str, is_group: bool = False) -> Optional[str]:
-        """
-        根据平台、ID 字符串和是否为群聊解析已存在的聊天流 ID。
-
-        注意：业务模块不应自行计算 session_id，这里只返回已存在的真实聊天流。
-        """
-        chat_type = "group" if is_group else "private"
-        session_ids = ChatConfigUtils.resolve_existing_session_ids(platform, id_str, chat_type)
-        return next(iter(session_ids), None)
-
-
-class JargonConfigUtils:
-    @staticmethod
-    def get_target_session_ids_with_wildcards(target_item) -> set[str]:
-        """获取黑话配置目标对应的已知真实聊天流 ID，允许 platform/item_id 使用 * 通配。"""
-        return ChatConfigUtils.get_target_session_ids_with_wildcards(target_item)
-
-    @staticmethod
-    def _find_jargon_config_item(session_id: Optional[str] = None):
-        return ChatConfigUtils.find_learning_config_item(global_config.jargon.learning_list, session_id)
-
-    @staticmethod
-    def get_jargon_config_for_chat(session_id: Optional[str] = None) -> tuple[bool, bool]:
-        """根据聊天会话 ID 获取黑话使用与学习开关。"""
-        config_item = JargonConfigUtils._find_jargon_config_item(session_id)
-        if config_item is None:
-            return True, True
-        return config_item.use, config_item.learn
-
-    @staticmethod
-    def resolve_jargon_group_scope(session_id: Optional[str]) -> tuple[set[str], bool]:
-        """解析当前会话可共享黑话的会话范围，以及是否命中全平台全目标通配。"""
-        related_session_ids = {session_id} if session_id else set()
-        has_global_share = False
-        if not session_id:
-            return related_session_ids, has_global_share
-
-        for jargon_group in global_config.jargon.jargon_groups:
-            target_items = jargon_group.targets
-            group_session_ids: set[str] = set()
-            contains_current_session = False
-
-            for target_item in target_items:
-                platform = str(target_item.platform or "").strip()
-                item_id = str(target_item.item_id or "").strip()
-                if not platform or not item_id:
-                    continue
-
-                target_session_ids = JargonConfigUtils.get_target_session_ids_with_wildcards(target_item)
-                group_session_ids.update(target_session_ids)
-                if ChatConfigUtils.target_matches_session_with_wildcards(target_item, session_id):
-                    contains_current_session = True
-                    if platform == "*" and item_id == "*":
-                        has_global_share = True
-
-            if contains_current_session:
-                related_session_ids.update(group_session_ids)
-
-        return related_session_ids, has_global_share
-
-
 class ChatConfigUtils:
     @staticmethod
     def _iter_matching_chat_prompts(session_id: str, is_group_chat: Optional[bool]) -> Iterator[str]:
@@ -184,80 +96,6 @@ class ChatConfigUtils:
         return platform, item_id, rule_type
 
     @staticmethod
-    def _learning_target_values(target_item) -> tuple[str, str, str]:
-        """读取 learning_list 规则目标；platform/item_id 的 * 与留空等价，都表示该层级的默认值。"""
-        platform, item_id, rule_type = ChatConfigUtils._target_values(target_item)
-        return (
-            "" if platform == "*" else platform,
-            "" if item_id == "*" else item_id,
-            rule_type,
-        )
-
-    @staticmethod
-    def is_default_target(target_item) -> bool:
-        """判断配置目标是否是 learning_list 的全局默认项。"""
-        platform, item_id, _ = ChatConfigUtils._learning_target_values(target_item)
-        return not platform and not item_id
-
-    @staticmethod
-    def is_platform_default_target(target_item) -> bool:
-        """判断配置目标是否是 learning_list 的平台默认项。"""
-        platform, item_id, _ = ChatConfigUtils._learning_target_values(target_item)
-        return bool(platform and not item_id)
-
-    @staticmethod
-    def find_learning_config_item(learning_list, session_id: Optional[str] = None):
-        """
-        在 learning_list 中查找当前聊天流命中的规则，越具体越优先：
-        指定聊天流 > 平台默认 > 全局默认。
-        """
-        if not learning_list:
-            return None
-
-        chat_type = ""
-        chat_stream = ChatConfigUtils._get_existing_chat_stream(session_id) if session_id else None
-        if chat_stream is not None:
-            is_group_chat = bool(chat_stream.is_group_session)
-            chat_type = "group" if is_group_chat else "private"
-            chat_platform = str(chat_stream.platform or "").strip()
-            chat_target_id = str((chat_stream.group_id if is_group_chat else chat_stream.user_id) or "").strip()
-
-            any_platform_item = None
-            platform_default_item = None
-            for config_item in learning_list:
-                platform, item_id, rule_type = ChatConfigUtils._learning_target_values(config_item)
-                if rule_type != chat_type:
-                    continue
-                if item_id:
-                    if item_id != chat_target_id:
-                        continue
-                    # 平台与聊天流 ID 都精确命中时最具体，直接返回
-                    if platform == chat_platform:
-                        return config_item
-                    if not platform and any_platform_item is None:
-                        any_platform_item = config_item
-                elif platform and platform == chat_platform and platform_default_item is None:
-                    platform_default_item = config_item
-
-            if any_platform_item is not None:
-                return any_platform_item
-            if platform_default_item is not None:
-                return platform_default_item
-
-        # 全局默认：优先取聊天类型一致的一条，否则取第一条
-        default_item = None
-        for config_item in learning_list:
-            platform, item_id, rule_type = ChatConfigUtils._learning_target_values(config_item)
-            if platform or item_id:
-                continue
-            if chat_type and rule_type == chat_type:
-                return config_item
-            if default_item is None:
-                default_item = config_item
-
-        return default_item
-
-    @staticmethod
     def is_wildcard_target(target_item) -> bool:
         """判断配置目标是否包含 platform/item_id 通配符。"""
         platform, item_id, _ = ChatConfigUtils._target_values(target_item)
@@ -282,6 +120,24 @@ class ChatConfigUtils:
         except Exception as e:
             logger.debug(f"获取已存在聊天流失败: session_id={session_id} error={e}")
             return None
+
+    @staticmethod
+    def resolve_existing_session_ids(platform: str, item_id: str, rule_type: str) -> set[str]:
+        """按配置目标解析系统已知的真实聊天流 ID。"""
+
+        try:
+            from src.chat.message_receive.chat_manager import chat_manager
+
+            return chat_manager.resolve_session_ids_by_target(
+                platform=str(platform or "").strip(),
+                target_id=str(item_id or "").strip(),
+                chat_type=str(rule_type or "").strip(),
+            )
+        except Exception as e:
+            logger.debug(
+                f"解析配置目标真实聊天流失败: platform={platform} item_id={item_id} rule_type={rule_type} error={e}"
+            )
+            return set()
 
     @staticmethod
     def _get_stream_id(platform: str, id_str: str, is_group: bool = False) -> Optional[str]:

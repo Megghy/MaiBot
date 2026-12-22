@@ -80,16 +80,11 @@ from .attention_drift import build_attention_drift_prompt_block
 
 REQUEST_TYPE_BY_REQUEST_KIND = {
     "emotion": "emoji.selector",
-    "expression_selector": "expression.selector",
     "planner": "maisaka.planner",
     "sub_agent": "maisaka.sub_agent",
 }
-MODEL_TASK_NAME_BY_REQUEST_KIND: dict[str, str] = {
-    "expression_selector": "fast_model",
-}
 PROMPT_PREVIEW_CATEGORY_BY_REQUEST_KIND = {
     "planner": "planner",
-    "expression_selector": "expression_selector",
     "emotion": "emotion",
     "sub_agent": "sub_agent",
 }
@@ -347,10 +342,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                             "type": "string",
                             "description": "本次 replyer 生成的回复理由。",
                         },
-                        "selected_expression_ids": {
-                            "type": "array",
-                            "description": "本次 replyer 选中的表达方式编号列表。",
-                        },
                         "reply_tool_args": {
                             "type": "object",
                             "description": "reply 工具透传给 replyer 的额外参数，不含目标消息 ID 等内部参数。",
@@ -367,7 +358,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                         "max_retries",
                         "reply_message_id",
                         "reply_reason",
-                        "selected_expression_ids",
                         "reply_tool_args",
                     ],
                 ),
@@ -432,10 +422,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                             "type": "string",
                             "description": "本次 replyer 生成的回复理由。",
                         },
-                        "selected_expression_ids": {
-                            "type": "array",
-                            "description": "本次 replyer 选中的表达方式编号列表。",
-                        },
                         "reply_tool_args": {
                             "type": "object",
                             "description": "reply 工具透传给 replyer 的额外参数，不含目标消息 ID 等内部参数。",
@@ -455,7 +441,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                         "max_retries",
                         "reply_message_id",
                         "reply_reason",
-                        "selected_expression_ids",
                         "reply_tool_args",
                     ],
                 ),
@@ -512,10 +497,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                             "type": "string",
                             "description": "被回复消息 ID；无目标消息时为空字符串。",
                         },
-                        "selected_expression_ids": {
-                            "type": "array",
-                            "description": "本次 replyer 选中的表达方式编号列表。",
-                        },
                         "reply_tool_args": {
                             "type": "object",
                             "description": "reply 工具透传给 replyer 的额外参数，不含目标消息 ID 等内部参数。",
@@ -565,7 +546,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                         "retry_count",
                         "max_retries",
                         "reply_message_id",
-                        "selected_expression_ids",
                         "reply_tool_args",
                         "prompt_tokens",
                         "completion_tokens",
@@ -688,17 +668,11 @@ class MaisakaChatLoopService:
             return "planner"
         return PROMPT_PREVIEW_CATEGORY_BY_REQUEST_KIND.get(normalized_request_kind, normalized_request_kind)
 
-    def _resolve_model_task_name(self, request_kind: str) -> str:
-        """根据请求类型解析模型任务配置名。"""
-
-        normalized_request_kind = str(request_kind or "").strip().lower()
-        return MODEL_TASK_NAME_BY_REQUEST_KIND.get(normalized_request_kind, self._model_task_name)
-
     def _get_llm_chat_client(self, request_kind: str) -> LLMServiceClient:
         """获取当前请求类型对应的 LLM 客户端。"""
 
         request_type = self._resolve_llm_request_type(request_kind)
-        model_task_name = self._resolve_model_task_name(request_kind)
+        model_task_name = self._model_task_name
         client_key = f"{model_task_name}:{request_type}"
         llm_client = self._llm_chat_clients.get(client_key)
         if llm_client is None:
@@ -1605,9 +1579,6 @@ class MaisakaChatLoopService:
     ) -> List[LLMContextMessage]:
         """按请求类型过滤不应暴露的历史工具链。"""
 
-        if request_kind == "expression_selector":
-            return [message for message in selected_history if isinstance(message, SessionBackedMessage)]
-
         if request_kind != "planner":
             return [message for message in selected_history if not isinstance(message, ContextSummaryMessage)]
 
@@ -1617,6 +1588,4 @@ class MaisakaChatLoopService:
     def _resolve_enable_visual_message(request_kind: str) -> bool:
         if request_kind == "planner":
             return resolve_enable_visual_planner()
-        if request_kind == "expression_selector":
-            return False
         return True
