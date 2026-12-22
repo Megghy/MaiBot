@@ -172,6 +172,7 @@ class MaisakaReasoningEngine:
         self._active_logical_turn_id: str | None = None
         self._turn_passive_replyer: Optional[bool] = None
         self._turn_plugin_reply_reference: str = ""
+        self._turn_extra_info_block: str = ""
         self._turn_tool_fact_notes: list[str] = []
 
     @property
@@ -672,6 +673,13 @@ class MaisakaReasoningEngine:
             deferred_tools_reminder=deferred_tools_reminder,
             round_text=round_text,
         )
+        memory_blocks = [
+            msg.strip()
+            for msg in injected_user_messages
+            if msg and msg.strip() and msg != deferred_tools_reminder
+        ]
+        if memory_blocks:
+            self._turn_extra_info_block = "\n\n".join(memory_blocks)
         if extra_injected_messages:
             injected_user_messages.extend(msg for msg in extra_injected_messages if str(msg or "").strip())
         if not resolve_enable_visual_planner():
@@ -1040,9 +1048,11 @@ class MaisakaReasoningEngine:
                 turn_start_context = await self._prepare_turn_start_context(queued_trigger)
                 planner_decision_hint = self._runtime._consume_pending_planner_decision_hint()
                 self._turn_plugin_reply_reference = self._runtime._consume_pending_planner_reply_reference()
+                self._turn_extra_info_block = ""
                 self._turn_tool_fact_notes = []
                 if turn_start_context.trigger_message is None:
                     self._turn_plugin_reply_reference = ""
+                    self._turn_extra_info_block = ""
                     continue
 
                 cached_messages = turn_start_context.cached_messages
@@ -1143,6 +1153,7 @@ class MaisakaReasoningEngine:
                     self._runtime._chat_loop_service.passive_replyer_override = None
                     self._active_logical_turn_id = None
                     self._turn_plugin_reply_reference = ""
+                    self._turn_extra_info_block = ""
                     self._turn_tool_fact_notes = []
                     if self._runtime._agent_state == self._runtime._STATE_RUNNING:
                         self._runtime._enter_stop_state()

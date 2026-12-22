@@ -321,8 +321,9 @@ def _merge_planner_turn_context(
     planner_reference: str,
     plugin_reply_reference: str,
     tool_fact_notes: list[str],
+    extra_info_block: str = "",
 ) -> dict[str, Any]:
-    """保真前置插件语气方向，并将本轮工具查证到的客观事实透传给回复器。"""
+    """保真前置插件参考、透传本轮记忆与工具查证客观事实给回复器。"""
 
     updated = dict(reply_tool_args)
     normalized_planner_ref = planner_reference.strip()
@@ -333,6 +334,10 @@ def _merge_planner_turn_context(
     else:
         updated["reply_reference"] = normalized_planner_ref
         extra_fact = ""
+
+    normalized_extra_info = extra_info_block.strip()
+    if normalized_extra_info and not str(updated.get("_extra_info_block") or "").strip():
+        updated["_extra_info_block"] = normalized_extra_info
 
     if not str(updated.get("_tool_facts_block") or "").strip():
         facts_block = _build_tool_facts_block(tool_fact_notes, extra_fact=extra_fact)
@@ -421,6 +426,7 @@ async def execute_reply(
         planner_reference=invocation_arguments["reply_reference"],
         plugin_reply_reference=str(getattr(engine, "_turn_plugin_reply_reference", "") or ""),
         tool_fact_notes=list(getattr(engine, "_turn_tool_fact_notes", ()) or ()),
+        extra_info_block=str(getattr(engine, "_turn_extra_info_block", "") or ""),
     )
 
     if not target_message_id:

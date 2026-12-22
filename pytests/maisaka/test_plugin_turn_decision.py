@@ -468,10 +468,21 @@ def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypa
         planner_reference="",
         plugin_reply_reference=engine._turn_plugin_reply_reference,
         tool_fact_notes=engine._turn_tool_fact_notes,
+        extra_info_block="【熟人基线与近期脉络-内部参考】\n🌭 · 爱玩1958工业梗",
     )
     assert merged["reply_reference"] == "群友在吹显卡行情，按sarcastic轻吐槽风格接话"
     assert "[web_search]" in merged["_tool_facts_block"]
     assert "6299-6899" in merged["_tool_facts_block"]
+    assert "1958工业梗" in merged["_extra_info_block"]
+
+    explicit_preserved = reply_tool._merge_planner_turn_context(
+        {"msg_id": "m-1", "_extra_info_block": "直连显式记忆"},
+        planner_reference="",
+        plugin_reply_reference="",
+        tool_fact_notes=[],
+        extra_info_block="不应覆盖",
+    )
+    assert explicit_preserved["_extra_info_block"] == "直连显式记忆"
 
     generator = object.__new__(BaseMaisakaReplyGenerator)
     monkeypatch.setattr(generator, "_select_temporary_reply_style", lambda: "")
@@ -483,12 +494,58 @@ def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypa
         reply_reason="",
         reply_reference=merged["reply_reference"],
         reply_requirements="",
-        extra_info_block="",
+        extra_info_block=merged["_extra_info_block"],
         tool_facts_block=merged["_tool_facts_block"],
     )
-    assert "以下是过往背景记忆" not in retro_ctx["extra_info_block"]
+    assert "以下是过往背景记忆" in retro_ctx["extra_info_block"]
+    assert "1958工业梗" in retro_ctx["extra_info_block"]
     assert "6299-6899" in retro_ctx["extra_info_block"]
     assert retro_ctx["planner_reasoning"] == "群友在吹显卡行情，按sarcastic轻吐槽风格接话"
+
+
+@pytest.mark.asyncio
+async def test_multi_round_planner_keeps_first_round_memory_when_later_round_empty(monkeypatch):
+    from src.maisaka.reasoning_engine import CycleRuntimeState, MaisakaReasoningEngine
+
+    engine = MaisakaReasoningEngine.__new__(MaisakaReasoningEngine)
+    engine._turn_extra_info_block = ""
+    engine._runtime = SimpleNamespace(
+        session_id="s-1",
+        log_prefix="[test]",
+        _chat_history=[],
+        _cycle_counter=1,
+        _consecutive_wait_count=0,
+        _update_stage_status=Mock(),
+    )
+    engine._build_action_tool_definitions = AsyncMock(return_value=([], "deferred-tools"))
+    engine._emit_flow_step = AsyncMock()
+    engine._run_interruptible_planner = AsyncMock(return_value=None)
+    monkeypatch.setattr("src.maisaka.reasoning_engine.resolve_enable_visual_planner", lambda: True)
+
+    rounds = iter([
+        ["deferred-tools", "【熟人基线】🌭爱玩梗"],
+        ["deferred-tools"],
+    ])
+    engine._build_planner_injected_user_messages = AsyncMock(side_effect=lambda **kwargs: next(rounds))
+
+    trigger = SimpleNamespace(message_id="m-1")
+    await engine._run_planner_request(
+        trigger_message=trigger,
+        source_messages=[trigger],
+        round_index=0,
+        round_text="第 1 轮",
+        state=CycleRuntimeState(),
+    )
+    assert engine._turn_extra_info_block == "【熟人基线】🌭爱玩梗"
+
+    await engine._run_planner_request(
+        trigger_message=trigger,
+        source_messages=[trigger],
+        round_index=1,
+        round_text="第 2 轮",
+        state=CycleRuntimeState(),
+    )
+    assert engine._turn_extra_info_block == "【熟人基线】🌭爱玩梗"
 
 
 @pytest.mark.asyncio

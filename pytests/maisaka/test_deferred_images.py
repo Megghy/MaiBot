@@ -165,7 +165,7 @@ def test_retro_replyer_resizes_only_retained_images(monkeypatch, limit, mode, qu
     monkeypatch.setattr(service, "_load_prompt", lambda name, **kwargs: kwargs["dialogue_prompt"] + "\nreply", raising=False)
     monkeypatch.setattr(service, "_render_retro_history_line", lambda message, history_by_id: message.visible_text)
     output = BytesIO()
-    Image.new(mode, (800, 400), (255, 0, 0, 128) if mode == "RGBA" else "red").save(output, format="PNG")
+    Image.new(mode, (1200, 600), (255, 0, 0, 128) if mode == "RGBA" else "red").save(output, format="PNG")
     data = output.getvalue()
     entries = [context.ContentContextMessage(
         raw_message=MessageSequence([
@@ -184,7 +184,7 @@ def test_retro_replyer_resizes_only_retained_images(monkeypatch, limit, mode, qu
     assert len(parts) == limit
     for index, part in enumerate(parts):
         with Image.open(BytesIO(base64.b64decode(part.image_base64, validate=True))) as image:
-            max_side = 128 if index < limit - 3 else 640
+            max_side = 128 if index < limit - 3 else 1024
             if (6 - limit + index) % 2 == 0:
                 max_side = min(max_side, max_image_side)
             assert image.size == (max_side, max_side // 2)
