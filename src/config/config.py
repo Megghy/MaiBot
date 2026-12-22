@@ -33,7 +33,6 @@ from .legacy_migration import (
 )
 from .model_configs import APIProvider, ModelInfo, ModelTaskConfig
 from .official_configs import (
-    AMemorixConfig,
     BotConfig,
     CapabilitiesConfig,
     ChatConfig,
@@ -140,9 +139,6 @@ class Config(ConfigBase):
     jargon: JargonConfig = Field(default_factory=JargonConfig)
     """黑话配置类"""
 
-    a_memorix: AMemorixConfig = Field(default_factory=AMemorixConfig)
-    """A_Memorix 长期记忆子系统配置"""
-
     chat_memory: ChatMemoryConfig = Field(default_factory=ChatMemoryConfig)
     """轻量熟人群聊记忆引擎（ChatMagicContext）配置"""
 
@@ -244,15 +240,6 @@ class ModelConfig(ConfigBase):
         return super().model_post_init(context)
 
 
-def _normalize_a_memorix_config(config_data: dict[str, Any]) -> dict[str, Any]:
-    """将当前 TOML 中的 web.import 映射为 Python 属性 web.import_config。"""
-    normalized = copy.deepcopy(config_data)
-    web_config = normalized.get("web")
-    if isinstance(web_config, dict) and "import" in web_config and "import_config" not in web_config:
-        web_config["import_config"] = web_config.pop("import")
-    return normalized
-
-
 class ConfigManager:
     """总配置管理类"""
 
@@ -352,7 +339,7 @@ class ConfigManager:
             callback: 配置热重载回调。允许无参回调，也允许接收
                 ``Sequence[str]`` 类型的变更范围列表。
             sections: 回调关心的 bot 配置节名，如 ``("webui",)``、
-                ``("a_memorix",)``，支持点号分隔的子节（如
+                ``("chat_memory",)``，支持点号分隔的子节（如
                 ``("chat.reply_timing",)``），按前缀匹配。为 None 时
                 不区分配置节，任何热重载都会通知。
         """
@@ -787,6 +774,7 @@ def load_config_from_file(
     old_ver: str = inner_version
     env_migration_applied: bool = False
     legacy_config_migration_applied: bool = False
+    legacy_memory_config_removed: bool = False
     upgrade_hook_applied: bool = False
     legacy_config_migration_reasons: list[str] = []
     config_data.remove("inner")  # 移除 inner 部分，避免干扰后续处理
@@ -805,13 +793,15 @@ def load_config_from_file(
             legacy_config_migration_applied = True
             legacy_config_migration_reasons.append(legacy_migration.reason)
         config_data = legacy_migration.data
-    if config_class is Config and isinstance(config_data.get("a_memorix"), dict):
-        config_data["a_memorix"] = _normalize_a_memorix_config(config_data["a_memorix"])
+    if config_class is Config:
+        legacy_memory_config_removed = config_data.pop("a_memorix", None) is not None
     hook_result = apply_config_upgrade_hooks(config_data, config_path.name, old_ver, new_ver)
     upgrade_hook_applied = hook_result.migrated
     if hook_result.migrated:
         logger.warning(f"检测到配置升级钩子变更，已应用: {hook_result.reason}")
     config_data = hook_result.data
+    if config_class is Config:
+        legacy_memory_config_removed = config_data.pop("a_memorix", None) is not None or legacy_memory_config_removed
     # 保留一份“干净”的原始数据副本，避免第一次 from_dict 过程中对 dict 的就地修改
     original_data: dict[str, Any] = copy.deepcopy(config_data)
     try:
@@ -837,6 +827,7 @@ def load_config_from_file(
             compare_versions(old_ver, new_ver)
             or env_migration_applied
             or legacy_config_migration_applied
+            or legacy_memory_config_removed
             or upgrade_hook_applied
         ):
             output_config_changes(attribute_data, logger, old_ver, new_ver, config_path.name)
@@ -891,14 +882,6 @@ def write_config_to_file(
             full_config_data.add(config_item_name, aot)
         else:
             raise TypeError(t("config.write_unsupported_type"))
-
-    if isinstance(config, Config):
-        try:
-            a_memorix_web = full_config_data["a_memorix"]["web"]
-            if "import_config" in a_memorix_web and "import" not in a_memorix_web:
-                a_memorix_web["import"] = a_memorix_web.pop("import_config")
-        except Exception:
-            logger.debug("A_Memorix 配置写出时转换 web.import_config 失败", exc_info=True)
 
     # 备份旧文件
     if config_path.exists():

@@ -77,9 +77,9 @@ class HeartFCMessageReceiver:
             if chat is not None:
                 await chat.register_message(message)
 
-            from src.services.memory_flow_service import memory_automation_service
+            from src.maisaka.memory.chat_memory import chat_memory_service
 
-            await memory_automation_service.on_incoming_message(message)
+            await chat_memory_service.enqueue_message(message)
 
             # 3. 日志记录
             mes_name = group_info.group_name if group_info else "私聊"

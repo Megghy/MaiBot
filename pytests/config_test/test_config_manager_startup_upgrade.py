@@ -9,7 +9,7 @@ from src.config.config import Config, ConfigManager, ModelConfig, load_config_fr
 
 
 
-def test_load_repairs_removed_vector_mode_after_legacy_migration_completed(
+def test_load_strips_legacy_memory_section_and_repairs_vector_mode(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
@@ -22,37 +22,23 @@ def test_load_repairs_removed_vector_mode_after_legacy_migration_completed(
     config_document["expression"]["expression_selection_mode"] = "vector"
     config_document["expression"]["expression_checked_only"] = True
     del config_document["expression"]["use_vector_expression"]
-    config_document["a_memorix"]["web"]["import"]["max_files_per_task"] = 321
+    config_document["a_memorix"] = {"plugin": {"enabled": True}}
     with config_path.open("w", encoding="utf-8") as config_file:
         tomlkit.dump(config_document, config_file)
     monkeypatch.setattr(config_module, "should_apply_legacy_migration", lambda _file_name: False)
-    reported_changes: list[tuple[list[str], list[str]]] = []
-
-    def capture_config_changes(attribute_data, *_args, **_kwargs) -> None:
-        reported_changes.append(
-            (
-                list(attribute_data.missing_attributes),
-                list(attribute_data.redundant_attributes),
-            )
-        )
-
-    monkeypatch.setattr(config_module, "output_config_changes", capture_config_changes)
-
     loaded_config, updated = load_config_from_file(Config, config_path, "8.14.58")
 
     assert updated is True
     assert loaded_config.expression.use_vector_expression is False
     assert loaded_config.expression.expression_checked_only is False
-    assert loaded_config.a_memorix.web.import_config.max_files_per_task == 321
-    assert reported_changes == [([], [])]
+    assert not hasattr(loaded_config, "a_memorix")
     with config_path.open("r", encoding="utf-8") as config_file:
         repaired_document = tomlkit.load(config_file)
     assert repaired_document["inner"]["version"] == "8.14.58"
     assert "expression_selection_mode" not in repaired_document["expression"]
     assert repaired_document["expression"]["use_vector_expression"] is False
     assert repaired_document["expression"]["expression_checked_only"] is False
-    assert repaired_document["a_memorix"]["web"]["import"]["max_files_per_task"] == 321
-    assert "import_config" not in repaired_document["a_memorix"]["web"]
+    assert "a_memorix" not in repaired_document
     backup_paths = list((tmp_path / "old").glob("bot_config_*.toml"))
     assert len(backup_paths) == 1
     with backup_paths[0].open("r", encoding="utf-8") as backup_file:

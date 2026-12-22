@@ -57,25 +57,6 @@ def database_counts() -> Dict[str, Any]:
     database = sys.modules.get("src.common.database.database")
     if database is not None and hasattr(database, "engine"):
         result["main_pool_status"] = database.engine.pool.status()
-    registry = sys.modules.get("src.A_memorix.runtime_registry")
-    if registry is not None:
-        kernel = registry.get_runtime_kernel()
-        if kernel is not None and kernel.metadata_store is not None:
-            manager = kernel.metadata_store._connection_manager
-            if manager is not None:
-                # 诊断不应阻塞业务连接锁；本轮拿不到锁就明确标记。
-                if manager._lock.acquire(blocking=False):
-                    try:
-                        result["memory_connections"] = len(manager._connections)
-                        result["memory_connection_owners"] = [
-                            {"thread_id": thread.ident, "alive": thread.is_alive()}
-                            for thread in islice(manager._connections, 64)
-                        ]
-                        result["owners_truncated"] = len(manager._connections) > 64
-                    finally:
-                        manager._lock.release()
-                else:
-                    result["memory_connections_busy"] = True
     return result
 
 

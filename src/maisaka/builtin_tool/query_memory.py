@@ -2,70 +2,80 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
-import re
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
 from src.common.logger import get_logger
-from src.config.config import global_config
 from src.core.tooling import ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
-from src.maisaka.utils.tool_post_execution import with_memory_feedback_task
-from src.person_info.person_info import resolve_person_id_for_memory
-from src.services.memory_service import MemorySearchResult, memory_service
+from src.maisaka.memory.chat_memory.service import chat_memory_service
 
 from .context import BuiltinToolRuntimeContext
 
 logger = get_logger("maisaka_builtin_query_memory")
 
 _ALLOWED_QUERY_MODES = {"search", "time", "hybrid", "episode", "aggregate"}
-_ISO_QUERY_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$")
+_ALLOWED_CHAT_MEMORY_TYPES = {"all", "person_memory", "group_lore", "compartment"}
+_CHAT_MEMORY_TIME_FORMATS = (
+    ("%Y/%m/%d %H:%M:%S", False),
+    ("%Y-%m-%d %H:%M:%S", False),
+    ("%Y/%m/%d %H:%M", False),
+    ("%Y-%m-%d %H:%M", False),
+    ("%Y/%m/%d", True),
+    ("%Y-%m-%d", True),
+)
 REPLYER_MEMORY_REFERENCE_MARKER = "【长期记忆检索结果-内部参考】"
 
 
 def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
     """获取 query_memory 工具声明。"""
 
+    properties: Dict[str, Any] = {
+        "query": {
+            "type": "string",
+            "description": "检索关键词或语义问题；按时间段、人物或分类浏览时可留空。",
+        },
+        "limit": {
+            "type": "integer",
+            "description": "返回条数（默认 6，最多 20）。",
+        },
+        "mode": {
+            "type": "string",
+            "description": (
+                "检索路由：search 综合检索熟人记忆/群共梗/历史片段；episode 仅检索历史聊天片段；"
+                "time 按时间范围浏览历史片段；hybrid 同时按语义和时间范围检索；aggregate 同 search。"
+            ),
+            "enum": sorted(_ALLOWED_QUERY_MODES),
+            "default": "search",
+        },
+        "person_name": {
+            "type": "string",
+            "description": "群友昵称、群名片或 ID；用于定向过滤。",
+        },
+        "time_start": {
+            "type": "string",
+            "description": "起始时间，接受 YYYY/MM/DD 或 YYYY/MM/DD HH:mm。",
+        },
+        "time_end": {
+            "type": "string",
+            "description": "结束时间，接受 YYYY/MM/DD 或 YYYY/MM/DD HH:mm。",
+        },
+    }
+    properties["target_type"] = {
+        "type": "string",
+        "description": "记忆类型过滤：all 全部；person_memory 熟人记忆；group_lore 群共梗；compartment 历史聊天片段。",
+        "enum": ["all", "person_memory", "group_lore", "compartment"],
+        "default": "all",
+    }
+
     return ToolSpec(
         name="query_memory",
-        description="检索长期记忆。涉及回忆、过往经历时可以检索。",
+        description=(
+            "检索当前群聊的长期记忆（含熟人记忆、群共梗、过往历史聊天片段摘要）。"
+            "涉及回忆过往聊天、群梗出处、某人以前发生过的事或按时间回溯时使用。"
+        ),
         parameters_schema={
             "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "关键词或问题；非纯时间检索必填。",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "返回条数。",
-                },
-                "mode": {
-                    "type": "string",
-                    "description": (
-                        "检索路由：search按语义检索事实、偏好等记忆；time按时间范围检索；"
-                        "episode检索经历；aggregate综合检索；hybrid同时使用语义与时间范围。"
-                        "time和hybrid至少提供time_start或time_end；没有时间条件时使用search。"
-                    ),
-                    "enum": sorted(_ALLOWED_QUERY_MODES),
-                    "default": "search",
-                },
-                "person_name": {
-                    "type": "string",
-                    "description": "人物名；用于定向过滤。",
-                },
-                "time_start": {
-                    "type": "string",
-                    "description": "起始时间，仅接受YYYY/MM/DD或YYYY/MM/DD HH:mm。",
-                },
-                "time_end": {
-                    "type": "string",
-                    "description": "结束时间，仅接受YYYY/MM/DD或YYYY/MM/DD HH:mm。",
-                },
-                "respect_filter": {
-                    "type": "boolean",
-                    "description": "是否遵守记忆过滤规则；默认true，模糊来源或整体印象可false。",
-                    "default": True,
-                },
-            },
+            "properties": properties,
         },
         provider_name="maisaka_builtin",
         provider_type="builtin",
@@ -73,73 +83,196 @@ def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
     )
 
 
-def _normalize_optional_time(raw_value: Any) -> str | float | None:
-    """归一化可选时间参数。"""
-
+def _parse_local_time_to_utc_iso(raw_value: Any, *, end_of_day: bool = False) -> Optional[str]:
     if raw_value is None:
         return None
-    if isinstance(raw_value, str):
-        time_text = raw_value.strip()
-        if not time_text:
-            return None
-        if _ISO_QUERY_TIME_RE.fullmatch(time_text):
-            return time_text.replace("-", "/", 2)
-        return time_text
-    if isinstance(raw_value, (float, int)):
-        return float(raw_value)
-
-    time_text = str(raw_value).strip()
-    if not time_text:
+    text = str(raw_value).strip()
+    if not text:
         return None
-    return time_text
+    for fmt, date_only in _CHAT_MEMORY_TIME_FORMATS:
+        try:
+            dt = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        if date_only and end_of_day:
+            dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return dt.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    raise ValueError(f"时间格式无效：{text}，请使用 YYYY/MM/DD 或 YYYY/MM/DD HH:mm。")
 
 
-async def _resolve_person_id(
-    *,
-    person_name: str,
-    platform: str,
-    user_id: str,
-    group_id: str,
-) -> Tuple[str, str]:
-    """显式人物称呼按持久映射解析；当前私聊 ID 只用于未指定人物的查询。"""
+def _format_chat_memory_hit(hit: Dict[str, Any]) -> tuple[str, str]:
+    target_type = str(hit.get("target_type") or "")
+    hit_id = hit.get("id")
+    ref_suffix = f" | {target_type}#{hit_id}" if target_type and hit_id is not None else ""
+    title = str(hit.get("title") or "").strip()
+    content = str(hit.get("content") or "").strip()
+    status = str(hit.get("status") or "active")
 
-    clean_person_name = str(person_name or "").strip()
-    if clean_person_name:
-        result = await memory_service.profile_admin(
-            action="resolve_identity",
-            identifier=clean_person_name,
+    if target_type == "compartment":
+        time_label = ""
+        end_ts = str(hit.get("end_ts") or "")
+        if end_ts:
+            try:
+                time_label = datetime.fromisoformat(end_ts).astimezone().strftime("%m-%d %H:%M")
+            except ValueError:
+                time_label = ""
+        tag = f"[历史片段 {time_label}{ref_suffix}]" if time_label else f"[历史片段{ref_suffix}]"
+        label = f"{title} · " if title and not content.startswith(title) else ""
+        return "历史片段", f"{tag} {label}{content}"
+
+    if target_type == "group_lore":
+        label = f"{title} · " if title and not content.startswith(title) else ""
+        return "群共梗", f"[群共梗{ref_suffix}] {label}{content}"
+
+    category = str(hit.get("category") or "").upper()
+    if status == "archived":
+        tag = f"[熟人归档记忆{ref_suffix}]"
+        hit_type = "熟人归档记忆"
+    elif category == "CORE":
+        tag = f"[熟人记忆/核心{ref_suffix}]"
+        hit_type = "熟人核心记忆"
+    else:
+        tag = f"[熟人记忆/梗{ref_suffix}]"
+        hit_type = "熟人梗/细节"
+    label = f"{title} · " if title and not content.startswith(title) else ""
+    return hit_type, f"{tag} {label}{content}"
+
+
+async def _handle_chat_memory_tool(
+    tool_ctx: BuiltinToolRuntimeContext,
+    invocation: ToolInvocation,
+) -> ToolExecutionResult:
+    runtime = tool_ctx.runtime
+    session_id = str(runtime.session_id or "").strip()
+    if not session_id:
+        return tool_ctx.build_failure_result(invocation.tool_name, "缺少当前会话标识，无法检索聊天记忆。")
+
+    clean_query = str(invocation.arguments.get("query") or "").strip()
+    mode = str(invocation.arguments.get("mode") or "search").strip().lower() or "search"
+    if mode not in _ALLOWED_QUERY_MODES:
+        return tool_ctx.build_failure_result(
+            invocation.tool_name,
+            f"不支持的检索模式：{mode}。可选值：search/time/hybrid/episode/aggregate。",
         )
-        if not result.get("success"):
-            raise RuntimeError(f"人物身份解析失败: {result.get('error', '')}")
-        return str(result["person_id"]), clean_person_name
 
-    if not group_id and platform and user_id:
-        person_id = resolve_person_id_for_memory(
-            platform=platform,
-            user_id=user_id,
+    raw_target_type = str(invocation.arguments.get("target_type") or "all").strip().lower() or "all"
+    if raw_target_type not in _ALLOWED_CHAT_MEMORY_TYPES:
+        return tool_ctx.build_failure_result(
+            invocation.tool_name,
+            f"不支持的记忆类型：{raw_target_type}。可选值：all/person_memory/group_lore/compartment。",
         )
-        if person_id:
-            return person_id, clean_person_name
+    effective_target_type = "compartment" if raw_target_type == "all" and mode in ("episode", "time") else raw_target_type
 
-    return "", clean_person_name
+    default_limit = 6
+    try:
+        limit = int(invocation.arguments.get("limit", default_limit) or default_limit)
+    except (TypeError, ValueError):
+        limit = default_limit
+    limit = max(1, min(limit, 20))
 
+    person_name = str(invocation.arguments.get("person_name") or "").strip()
+    try:
+        start_iso = _parse_local_time_to_utc_iso(invocation.arguments.get("time_start"), end_of_day=False)
+        end_iso = _parse_local_time_to_utc_iso(invocation.arguments.get("time_end"), end_of_day=True)
+    except ValueError as exc:
+        return tool_ctx.build_failure_result(invocation.tool_name, str(exc))
 
-def _build_success_content(result: MemorySearchResult, *, limit: int) -> str:
-    """构造工具成功时的可读内容。"""
+    if not clean_query and not person_name and start_iso is None and end_iso is None and effective_target_type == "all":
+        return tool_ctx.build_failure_result(
+            invocation.tool_name,
+            "query_memory 至少需要提供 query、person_name、time_start/time_end 或 target_type 中的一个。",
+        )
 
-    summary = str(result.summary or "").strip()
-    snippet = result.to_text(limit=max(1, int(limit)), truncate_content=False)
+    logger.info(
+        f"{runtime.log_prefix} 触发 ChatMemory 检索工具: "
+        f"mode={mode} type={effective_target_type} query={clean_query!r} person_name={person_name!r}"
+    )
+    try:
+        payload = await chat_memory_service.search_memories(
+            session_id,
+            query=clean_query,
+            target_type=effective_target_type,
+            person_name=person_name,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            limit=limit,
+        )
+    except Exception as exc:
+        logger.exception(f"{runtime.log_prefix} ChatMemory 检索执行异常: {exc}")
+        return tool_ctx.build_failure_result(invocation.tool_name, f"长期记忆检索失败：{exc}")
 
-    if result.hits:
-        if snippet:
-            return snippet
-        if summary:
-            return summary
-        return "已找到匹配的长期记忆。"
+    hits: list[dict[str, Any]] = list(payload.get("hits") or [])
+    effective_mode = str(payload.get("mode") or mode)
+    fallback_applied = False
+    if not hits and person_name and clean_query:
+        fallback_payload = await chat_memory_service.search_memories(
+            session_id,
+            query=clean_query,
+            target_type=effective_target_type,
+            person_name="",
+            start_iso=start_iso,
+            end_iso=end_iso,
+            limit=limit,
+        )
+        fallback_hits = list(fallback_payload.get("hits") or [])
+        if fallback_hits:
+            hits = fallback_hits
+            effective_mode = str(fallback_payload.get("mode") or effective_mode)
+            fallback_applied = True
 
-    if result.filtered:
-        return "当前请求被聊天过滤策略跳过，未执行长期记忆检索。"
-    return "未找到匹配的长期记忆。"
+    formatted_lines: list[str] = []
+    structured_hits: list[dict[str, Any]] = []
+    for index, hit in enumerate(hits, start=1):
+        hit_type, line = _format_chat_memory_hit(hit)
+        formatted_lines.append(f"{index}. {line}")
+        structured_hits.append(
+            {
+                "id": hit.get("id"),
+                "target_type": hit.get("target_type"),
+                "type": hit_type,
+                "title": str(hit.get("title") or ""),
+                "content": str(hit.get("content") or ""),
+                "status": str(hit.get("status") or "active"),
+                "category": hit.get("category"),
+                "start_ts": hit.get("start_ts"),
+                "end_ts": hit.get("end_ts"),
+                "rerank_score": hit.get("rerank_score"),
+                "vector_score": hit.get("vector_score"),
+            }
+        )
+
+    structured_content: Dict[str, Any] = {
+        "backend": "chat_memory",
+        "query": clean_query,
+        "mode": mode,
+        "effective_mode": effective_mode,
+        "target_type": effective_target_type,
+        "person_name": person_name,
+        "time_start": start_iso,
+        "time_end": end_iso,
+        "limit": limit,
+        "fallback_applied": fallback_applied,
+        "hits": structured_hits,
+    }
+
+    if not formatted_lines:
+        content = "未找到匹配的长期记忆。"
+    else:
+        content = "\n".join(formatted_lines)
+        if fallback_applied:
+            content = f"提示：按人物「{person_name}」定向检索未命中，已自动降级为全会话语义检索。\n{content}"
+
+    metadata: Dict[str, Any] = {}
+    replyer_memory_reference = _build_replyer_memory_reference(structured_content)
+    if replyer_memory_reference:
+        metadata["replyer_memory_reference"] = replyer_memory_reference
+
+    return tool_ctx.build_success_result(
+        invocation.tool_name,
+        content,
+        structured_content=structured_content,
+        metadata=metadata,
+    )
 
 
 def _build_replyer_memory_reference(structured_content: Dict[str, Any]) -> str:
@@ -191,153 +324,4 @@ async def handle_tool(
     """执行 query_memory 内置工具。"""
 
     del context
-    runtime = tool_ctx.runtime
-    chat_stream = runtime.chat_stream
-
-    clean_query = str(invocation.arguments.get("query") or "").strip()
-    mode = str(invocation.arguments.get("mode") or "search").strip().lower() or "search"
-    if mode not in _ALLOWED_QUERY_MODES:
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            f"不支持的检索模式：{mode}。可选值：search/time/hybrid/episode/aggregate。",
-        )
-
-    default_limit = max(1, global_config.a_memorix.integration.memory_query_default_limit)
-    try:
-        limit = int(invocation.arguments.get("limit", default_limit) or default_limit)
-    except (TypeError, ValueError):
-        limit = default_limit
-    limit = max(1, min(limit, 20))
-
-    time_start = _normalize_optional_time(invocation.arguments.get("time_start"))
-    time_end = _normalize_optional_time(invocation.arguments.get("time_end"))
-    if not clean_query and time_start is None and time_end is None:
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            "query_memory 需要提供 query，或至少提供 time_start/time_end 中的一个。",
-        )
-
-    session_id = str(runtime.session_id or "").strip()
-    platform = str(chat_stream.platform or "").strip()
-    user_id = str(chat_stream.user_id or "").strip()
-    group_id = str(chat_stream.group_id or "").strip()
-    try:
-        person_id, person_name = await _resolve_person_id(
-            person_name=str(invocation.arguments.get("person_name") or ""),
-            platform=platform,
-            user_id=user_id,
-            group_id=group_id,
-        )
-    except RuntimeError as exc:
-        return tool_ctx.build_failure_result(invocation.tool_name, str(exc))
-    if person_name and not person_id:
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            f"无法唯一确认人物 {person_name}，请使用明确的人物 ID 或不重名的称呼。",
-        )
-    respect_filter = bool(invocation.arguments.get("respect_filter", True))
-    fallback_applied = False
-    fallback_reason = ""
-    fallback_query = ""
-    effective_mode = mode
-    primary_hit_count = 0
-
-    logger.info(
-        f"{runtime.log_prefix} 触发长期记忆检索工具: "
-        f"mode={mode} query={clean_query!r} person_name={person_name!r} person_id={person_id!r}"
-    )
-    try:
-        result = await memory_service.search(
-            clean_query,
-            limit=limit,
-            mode=mode,
-            chat_id=session_id,
-            person_id=person_id,
-            time_start=time_start,
-            time_end=time_end,
-            respect_filter=respect_filter,
-            user_id=user_id,
-            group_id=group_id,
-        )
-    except Exception as exc:
-        logger.exception(f"{runtime.log_prefix} 长期记忆检索执行异常: {exc}")
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            f"长期记忆检索失败：{exc}",
-        )
-    primary_hit_count = len(result.hits)
-
-    # 方案2：人物过滤未命中时，降级到关键词检索，避免直接“空结果”。
-    if result.success and person_id and not result.filtered and not result.hits and clean_query:
-        fallback_applied = True
-        fallback_reason = "person_filter_miss"
-        fallback_query = clean_query
-        effective_mode = "search"
-        logger.info(
-            f"{runtime.log_prefix} 人物过滤未命中，降级为关键词检索: "
-            f"query={fallback_query!r} original_mode={mode} person_id={person_id!r}"
-        )
-        try:
-            fallback_result = await memory_service.search(
-                fallback_query,
-                limit=limit,
-                mode="search",
-                chat_id=session_id,
-                person_id="",
-                time_start=None,
-                time_end=None,
-                respect_filter=respect_filter,
-                user_id=user_id,
-                group_id=group_id,
-            )
-            if fallback_result.success:
-                result = fallback_result
-            else:
-                logger.warning(f"{runtime.log_prefix} 关键词降级检索失败，回退原结果: error={fallback_result.error}")
-        except Exception as exc:
-            logger.warning(f"{runtime.log_prefix} 关键词降级检索异常，回退原结果: {exc}")
-
-    structured_content: Dict[str, Any] = result.to_dict()
-    structured_content.update(
-        {
-            "query": clean_query,
-            "mode": mode,
-            "effective_mode": effective_mode,
-            "limit": limit,
-            "chat_id": session_id,
-            "person_name": person_name,
-            "person_id": person_id,
-            "time_start": time_start,
-            "time_end": time_end,
-            "respect_filter": respect_filter,
-            "user_id": user_id,
-            "group_id": group_id,
-            "fallback_applied": fallback_applied,
-            "fallback_reason": fallback_reason,
-            "fallback_query": fallback_query,
-            "primary_hit_count": primary_hit_count,
-        }
-    )
-
-    if not result.success:
-        error_message = str(result.error or "").strip() or "长期记忆检索失败。"
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            error_message,
-            structured_content=structured_content,
-        )
-
-    content = _build_success_content(result, limit=limit)
-    if fallback_applied:
-        content = f"提示：人物定向检索未命中，已自动降级为关键词检索。\n{content}"
-    metadata: Dict[str, Any] = with_memory_feedback_task()
-    replyer_memory_reference = _build_replyer_memory_reference(structured_content)
-    if replyer_memory_reference:
-        metadata["replyer_memory_reference"] = replyer_memory_reference
-
-    return tool_ctx.build_success_result(
-        invocation.tool_name,
-        content,
-        structured_content=structured_content,
-        metadata=metadata,
-    )
+    return await _handle_chat_memory_tool(tool_ctx, invocation)

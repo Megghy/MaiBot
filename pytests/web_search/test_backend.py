@@ -213,7 +213,9 @@ async def test_provider_visibility_follows_reload_and_validates_before_network()
     provider = WebSearchToolProvider(WebSearchService(mcp), lambda: settings)
     assert await provider.list_tools() == []
     settings = config("stepsearch_mcp")
-    assert {tool.name for tool in await provider.list_tools()} == {"web_search", "web_fetch"}
+    listed = await provider.list_tools()
+    assert {tool.name for tool in listed} == {"web_search", "web_fetch"}
+    assert all(tool.metadata.get("visibility") == "visible" for tool in listed)
     for arguments in ({"query": ""}, {"query": "test", "max_results": True}, {"query": "test", "provider": "x"}):
         result = await provider.invoke(ToolInvocation(tool_name="web_search", arguments=arguments, session_id="a"))
         assert not result.success

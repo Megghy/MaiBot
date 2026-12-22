@@ -1129,9 +1129,7 @@ function ModelConfigPageContent() {
                       singleModel={selectedTaskSingleModel}
                       dataTour="task-model-select"
                       modelContent={selectedTaskField.name === 'embedding' && (
-                        <EmbeddingBuildProgress
-                          selectedEmbeddingModel={taskConfig.embedding?.model_list[0] ?? ''}
-                        />
+                        <EmbeddingBuildProgress />
                       )}
                     />}
                     {selectedTaskField.name !== 'web_search' && (taskConfig[selectedTaskField.name]?.model_list.length ?? 0) > 0 && (

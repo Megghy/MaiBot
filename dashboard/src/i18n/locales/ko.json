@@ -79,6 +79,7 @@
       "personInfo": "인물 정보",
       "knowledgeGraph": "장기 기억 그래프",
       "knowledgeBase": "장기 기억",
+      "chatMemory": "그룹 기억",
       "pluginMarket": "플러그인 마켓",
       "configTemplate": "설정 템플릿",
       "pluginConfig": "플러그인 확장",

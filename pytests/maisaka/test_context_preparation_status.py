@@ -22,11 +22,7 @@ async def test_context_status_tracks_parallel_injections(monkeypatch: pytest.Mon
         await release_profile.wait()
         return ["画像"]
 
-    async def image(**kwargs):
-        return "图片"
-
     monkeypatch.setattr(reasoning_engine.heuristic_memory_injector, "build_injection_message", memory)
-    monkeypatch.setattr(reasoning_engine.image_memory_injector, "build_injection_message", image)
     monkeypatch.setattr(reasoning_engine, "build_person_profile_injection_messages", profile)
     monkeypatch.setattr(reasoning_engine.logger, "info", logs.append)
     engine = object.__new__(reasoning_engine.MaisakaReasoningEngine)
@@ -41,5 +37,5 @@ async def test_context_status_tracks_parallel_injections(monkeypatch: pytest.Mon
     await asyncio.sleep(0)
     assert statuses[-1] == ("组织上下文", "正在等待：人物画像")
     release_profile.set()
-    assert await task == ["记忆", "画像", "图片"]
-    assert all(any(name in entry for entry in logs) for name in ("启发式记忆", "人物画像", "图片记忆"))
+    assert await task == ["记忆", "画像"]
+    assert all(any(name in entry for entry in logs) for name in ("启发式记忆", "人物画像"))

@@ -70,7 +70,7 @@ def prepare(source: Path, destination: Path, version: str) -> None:
 
 def audit_names(names: List[str], prefix: str = "") -> None:
     required = {"src/runtime.py", "src/cli/tool.py", "src/_resources/pyproject.toml", "src/_resources/EULA.md",
-                "src/_resources/PRIVACY.md", "src/A_memorix/config_schema.json", "src/plugins/built_in/plugin_management/_manifest.json"}
+                "src/_resources/PRIVACY.md", "src/plugins/built_in/plugin_management/_manifest.json"}
     paths = {name.removeprefix(prefix) for name in names}
     for name in paths:
         parts = Path(name).parts

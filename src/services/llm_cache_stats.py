@@ -18,7 +18,6 @@ logger = get_logger("llm_cache_stats")
 
 FOCUSED_TASK_NAMES = {"replyer", "planner"}
 EXCLUDED_REQUEST_TYPES = {
-    "A_Memorix.ChatSummarization",
     "expression.learner",
     "jargon.learner",
     "reply.effect_judge",

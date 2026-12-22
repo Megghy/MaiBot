@@ -772,21 +772,6 @@ async def _dispatch_adapter_callbacks(delivery_batch: DeliveryBatch) -> None:
         logger.warning(f"[SendService] 分发适配器回调失败: {exc}")
 
 
-async def _notify_memory_automation_on_message_sent(message: SessionMessage) -> None:
-    """在发送成功后通知长期记忆自动化服务。
-
-    Args:
-        message: 已成功发送的内部消息对象。
-    """
-    try:
-        from src.services.memory_flow_service import memory_automation_service
-
-        await memory_automation_service.on_message_sent(message)
-    except Exception as exc:
-        session_id = message.session_id or "unknown-session"
-        logger.warning(f"[{session_id}] 长期记忆人物事实写回注册失败: {exc}")
-
-
 def _record_sent_emoji_usage(message: SessionMessage) -> None:
     """在消息真实发送成功后记录其中表情包的使用次数。"""
 
@@ -938,7 +923,9 @@ async def _send_via_platform_io(
         _record_sent_emoji_usage(message)
         if storage_message:
             await _store_sent_message(message)
-        await _notify_memory_automation_on_message_sent(message)
+        from src.maisaka.memory.chat_memory import chat_memory_service
+
+        await chat_memory_service.enqueue_message(message)
         should_log_delivery = show_log and any(
             receipt.driver_kind != DriverKind.LOCAL
             for receipt in delivery_batch.sent_receipts

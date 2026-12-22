@@ -122,6 +122,94 @@ async def test_planner_handoff_preserves_pending_messages(turn):
 
 
 @pytest.mark.asyncio
+async def test_recheck_planner_handoff_preserves_target_and_starts_planner_without_pending_messages(turn):
+    from src.maisaka.reasoning_engine import MaisakaReasoningEngine
+
+    runtime, manager, policy, _ = turn
+    target_msg = runtime.message_cache[0]
+    runtime._last_processed_index = len(runtime.message_cache)
+    runtime._has_pending_messages = lambda: False
+    runtime.find_source_message_by_id = Mock(return_value=target_msg)
+    stored_target: list[object] = []
+    runtime._set_pending_planner_target_message = stored_target.append
+    runtime._consume_pending_planner_target_message = lambda: stored_target.pop(0) if stored_target else None
+    runtime._set_pending_planner_decision_hint = Mock()
+    runtime._set_pending_planner_reply_reference = Mock()
+    runtime._enter_running_state = Mock()
+    runtime._has_pending_wait_tool_call = lambda: False
+    policy._recheck_ready = True
+
+    manager.invoke_hook.return_value.kwargs["result"] = {
+        "action": "planner",
+        "message_id": "one",
+        "reply_reference": "核查后简短回答",
+        "detail": "Curator planner",
+        "metadata": {"provider": "curator", "tone": "normal", "emoji": "none", "conversation": "idle"},
+    }
+    assert not await policy.run()
+    assert stored_target == [target_msg]
+    assert manager.invoke_hook.await_count == 2
+
+    engine = MaisakaReasoningEngine.__new__(MaisakaReasoningEngine)
+    engine._runtime = runtime
+    engine._drain_ready_turn_triggers = lambda trigger: (trigger == "message", False, False)
+    start_ctx = await engine._prepare_turn_start_context("message")
+    assert start_ctx.cached_messages == []
+    assert start_ctx.trigger_message is target_msg
+    runtime._enter_running_state.assert_called_once()
+    runtime._mark_message_turn_unscheduled.assert_called_once()
+    assert stored_target == []
+
+
+@pytest.mark.asyncio
+async def test_recheck_planner_handoff_skips_when_target_missing(turn):
+    runtime, manager, policy, _ = turn
+    runtime._last_processed_index = len(runtime.message_cache)
+    runtime._has_pending_messages = lambda: False
+    runtime.find_source_message_by_id = Mock(return_value=None)
+    policy._recheck_ready = True
+
+    manager.invoke_hook.return_value.kwargs["result"] = {
+        "action": "planner",
+        "message_id": "gone",
+        "reply_reference": "核查后简短回答",
+        "detail": "Curator planner",
+        "metadata": {"provider": "curator", "tone": "normal", "emoji": "none", "conversation": "idle"},
+    }
+    assert await policy.run()
+    assert manager.invoke_hook.await_count == 1
+    runtime._mark_message_turn_unscheduled.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_recheck_planner_handoff_drops_stale_hint_when_new_message_arrives(turn):
+    from src.maisaka.reasoning_engine import MaisakaReasoningEngine
+
+    runtime, _, _, _ = turn
+    stale_target = SimpleNamespace(message_id="old")
+    new_message = SimpleNamespace(message_id="new")
+    runtime._has_pending_messages = lambda: True
+    runtime._wait_for_message_quiet_period = AsyncMock()
+    runtime._collect_pending_messages = Mock(return_value=[new_message])
+    runtime._enter_running_state = Mock()
+    runtime._has_pending_wait_tool_call = lambda: False
+    runtime._consume_pending_planner_target_message = Mock(return_value=stale_target)
+    runtime._consume_pending_planner_decision_hint = Mock(return_value="stale hint")
+    runtime._consume_pending_planner_reply_reference = Mock(return_value="stale ref")
+
+    engine = MaisakaReasoningEngine.__new__(MaisakaReasoningEngine)
+    engine._runtime = runtime
+    engine._drain_ready_turn_triggers = lambda trigger: (trigger == "message", False, False)
+    engine._ingest_messages = AsyncMock()
+
+    start_ctx = await engine._prepare_turn_start_context("message")
+    assert start_ctx.cached_messages == [new_message]
+    assert start_ctx.trigger_message is new_message
+    runtime._consume_pending_planner_decision_hint.assert_called_once()
+    runtime._consume_pending_planner_reply_reference.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_pass_restores_native_delay_without_another_model_request(turn):
     runtime, manager, policy, scheduler = turn
     manager.invoke_hook.return_value.kwargs["result"] = {"action": "pass"}
@@ -178,8 +266,10 @@ def test_hook_schema_validates_result_and_completion_contract():
     assert specs[0].parameters_schema["properties"]["result"]["$ref"] == "#/$defs/TurnDecision"
     assert not specs[1].allow_kwargs_mutation
     assert specs[1].parameters_schema["required"] == ["session_id", "result", "sent", "timestamp"]
+    empty_ref = decisions.TurnDecision(action="reply", message_id="one")
+    assert empty_ref.reply_reference == ""
     with pytest.raises(ValidationError):
-        decisions.TurnDecision(action="reply", message_id="one")
+        decisions.TurnDecision(action="reply")
 
 
 def test_debounce_precedes_plugin_and_wait_blocks_only_unchanged_batch(turn, monkeypatch):

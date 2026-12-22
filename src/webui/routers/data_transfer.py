@@ -40,10 +40,6 @@ _EXPORT_DIRS: dict[str, Path] = {
 _REQUIRED_EXPORT_PARTS = ("config", "data")
 _OPTIONAL_EXPORT_PARTS = ("plugins", "logs")
 _ALLOWED_IMPORT_PARTS = set(_EXPORT_DIRS)
-_EXCLUDED_EXPORT_PATHS = {
-    "data/.a_memorix_runtime_writer.lock",
-    "data/a-memorix/.a_memorix_runtime_writer.lock",
-}
 _EXCLUDED_EXPORT_DIR_PREFIXES = ("data/prompt_imgs/",)
 _TRANSFER_TEMP_DIR = Path(tempfile.gettempdir()) / "maibot_webui_transfer"
 _CHUNK_SIZE = 1024 * 1024
@@ -315,7 +311,7 @@ def _iter_export_files(
     if root.is_file():
         _raise_if_cancelled(job)
         archive_name = f"{archive_root}/{root.name}"
-        if archive_name in _EXCLUDED_EXPORT_PATHS or archive_name.startswith(_EXCLUDED_EXPORT_DIR_PREFIXES):
+        if archive_name.startswith(_EXCLUDED_EXPORT_DIR_PREFIXES):
             return []
         stat = root.stat()
         return [(root, archive_name, stat.st_size)]
@@ -335,7 +331,7 @@ def _iter_export_files(
             archive_name = f"{archive_root}/{relative_path}"
             # 运行时写者锁不包含业务数据，Windows 下持锁读取还会触发 PermissionError。
             # 推理预览图片只用于查看历史推理，默认不随业务数据导出。
-            if archive_name in _EXCLUDED_EXPORT_PATHS or archive_name.startswith(_EXCLUDED_EXPORT_DIR_PREFIXES):
+            if archive_name.startswith(_EXCLUDED_EXPORT_DIR_PREFIXES):
                 continue
             files.append((resolved_path, archive_name, resolved_path.stat().st_size))
         except (OSError, RuntimeError, ValueError) as exc:

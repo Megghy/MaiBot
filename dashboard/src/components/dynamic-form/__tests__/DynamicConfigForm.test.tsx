@@ -99,34 +99,34 @@ describe('DynamicConfigForm', () => {
       expect(document.querySelector('[data-dynamic-field="sub_config.nested_field"]')).toBeInTheDocument()
     })
 
-    it('does not add an extra collapse button for the A_Memorix root section', () => {
+    it('does not add an extra collapse button for a nested root section', () => {
       const schema: ConfigSchema = {
         className: 'RootConfig',
         classDoc: 'Root configuration',
         fields: [],
         nested: {
-          a_memorix: {
-            className: 'AMemorixConfig',
-            classDoc: '记忆',
+          chat_memory: {
+            className: 'ChatMemoryConfig',
+            classDoc: '群聊记忆',
             fields: [
               {
                 name: 'enabled',
                 type: 'boolean',
-                label: '启用记忆',
-                description: '是否启用记忆',
+                label: '启用群聊记忆',
+                description: '是否启用群聊记忆',
                 required: false,
               },
             ],
             nested: {
-              memory: {
-                className: 'AMemorixMemoryConfig',
-                classDoc: '记忆演化',
+              dreamer: {
+                className: 'ChatMemoryDreamerConfig',
+                classDoc: '记忆整理',
                 fields: [
                   {
                     name: 'enabled',
                     type: 'boolean',
-                    label: '启用记忆演化',
-                    description: '是否启用记忆演化',
+                    label: '启用记忆整理',
+                    description: '是否启用记忆整理',
                     required: false,
                   },
                 ],
@@ -136,9 +136,9 @@ describe('DynamicConfigForm', () => {
         },
       }
       const values = {
-        a_memorix: {
+        chat_memory: {
           enabled: true,
-          memory: {
+          dreamer: {
             enabled: true,
           },
         },
@@ -146,7 +146,7 @@ describe('DynamicConfigForm', () => {
 
       render(<DynamicConfigForm schema={schema} values={values} onChange={vi.fn()} />)
 
-      expect(screen.getByText('记忆')).toBeInTheDocument()
+      expect(screen.getByText('群聊记忆')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: '收起' })).not.toBeInTheDocument()
     })
   })

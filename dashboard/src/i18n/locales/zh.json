@@ -93,6 +93,7 @@
       "personInfo": "人物信息管理",
       "knowledgeGraph": "长期记忆图谱",
       "knowledgeBase": "长期记忆",
+      "chatMemory": "群聊记忆",
       "pluginMarket": "插件市场",
       "configTemplate": "配置模板市场",
       "pluginConfig": "插件扩展",

@@ -68,9 +68,6 @@ import { SharedGroupsSettings } from '@/routes/chat-management'
 import type { ConfigSchema } from '@/types/config-schema'
 import {
   AliasNamesHook,
-  AMemorixSharedMemoryGroupsHook,
-  AMemorixRetrievalChatsHook,
-  AMemorixRetrievalFilterGroupHook,
   FocusGroupsHook,
   ChatPromptsHook,
   ChatTalkValueRulesHook,
@@ -92,7 +89,6 @@ import {
 import { CommandPermissions } from './bot/CommandPermissions'
 import { GlobalLearningSettings } from './bot/GlobalLearningSettings'
 import { PersonalityProfiles } from './bot/PersonalityProfiles'
-import { MemorySwitchGuard, MemorySwitchProvider } from './bot/MemorySwitchGuard'
 
 type ConfigSectionData = Record<string, unknown>
 type BotSettingsMode = 'groups' | 'detail' | 'commands' | 'source'
@@ -371,17 +367,6 @@ function BotConfigPageContent() {
       ['jargon.learning_blacklist', LearningBlacklistHook],
       ['jargon.jargon_groups', JargonGroupsHook],
       ['jargon.learning_list', JargonLearningListHook],
-      ['a_memorix.global_memory_sharing_enabled', HiddenFieldHook, 'hidden'],
-      ['a_memorix.plugin.enabled', MemorySwitchGuard, 'wrapper'],
-      ['a_memorix.person_profile.enabled', MemorySwitchGuard, 'wrapper'],
-      ['a_memorix.integration.heuristic_memory_recall_enabled', MemorySwitchGuard, 'wrapper'],
-      ['a_memorix.image_memory.enabled', MemorySwitchGuard, 'wrapper'],
-      ['a_memorix.shared_memory_groups', AMemorixSharedMemoryGroupsHook],
-      ['a_memorix.filter.chats', AMemorixRetrievalChatsHook],
-      ['a_memorix.filter.retrieval', AMemorixRetrievalFilterGroupHook, 'wrapper'],
-      ['a_memorix.filter.retrieval.chat_stream.chats', AMemorixRetrievalChatsHook],
-      ['a_memorix.filter.retrieval.chat_summary.chats', AMemorixRetrievalChatsHook],
-      ['a_memorix.filter.retrieval.episode.chats', AMemorixRetrievalChatsHook],
       ['keyword_reaction.keyword_rules', KeywordRulesHook],
       ['keyword_reaction.regex_rules', RegexRulesHook],
       ['mcp.client.roots.items', MCPRootItemsHook],
@@ -1174,23 +1159,19 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
       .map((field) => ({ ...field, advanced: false })),
     nested: {},
   } : null
-  // 基础页提供常用记忆开关，仍通过记忆配置的原始路径读写。
-  const basicMemoryFields = [
-    { section: 'plugin', name: 'enabled', label: '启用记忆系统' },
-    { section: 'person_profile', name: 'enabled', label: '启用人物画像' },
-    { section: 'integration', name: 'heuristic_memory_recall_enabled', label: '启用启发式记忆' },
-    { section: 'image_memory', name: 'enabled', label: '启用图片记忆' },
-  ].flatMap(({ section, name, label }) => {
-    const schema = configSchema.nested?.a_memorix?.nested?.[section]
-    const field = schema?.fields.find((item) => item.name === name)
+  // 基础页提供群聊记忆总开关，仍通过 chat_memory 原始路径读写。
+  const basicChatMemorySchema: ConfigSchema | null = (() => {
+    const schema = configSchema.nested?.chat_memory
+    const field = schema?.fields.find((item) => item.name === 'enabled')
     if (!schema || !field) {
-      return []
+      return null
     }
-    return [{
-      section,
-      schema: { ...schema, fields: [{ ...field, label, advanced: false }], nested: {} },
-    }]
-  })
+    return {
+      ...schema,
+      fields: [{ ...field, label: '启用群聊记忆', advanced: false }],
+      nested: {},
+    }
+  })()
   const sectionLeadingContent = {
     personality: (
       <div className="space-y-3">
@@ -1621,22 +1602,19 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
             </CardContent>
           </Card>
         )}
-        {tab.id === 'bot' && basicMemoryFields.length > 0 && (
+        {tab.id === 'bot' && basicChatMemorySchema && (
           <Card>
             <CardHeader className="border-b border-border/50 pb-3">
               <CardTitle className="text-base text-primary">记忆</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 pt-3">
-              {basicMemoryFields.map(({ section, schema }) => (
-                <DynamicConfigForm
-                  key={section}
-                  schema={schema}
-                  values={(sectionValues.a_memorix?.[section] as ConfigSectionData) ?? {}}
-                  onChange={(field, value) => updateSectionValueByPath('a_memorix', [section, field], value)}
-                  basePath={`a_memorix.${section}`}
-                  hooks={fieldHooks}
-                />
-              ))}
+              <DynamicConfigForm
+                schema={basicChatMemorySchema}
+                values={sectionValues.chat_memory ?? {}}
+                onChange={(field, value) => updateSectionValueByPath('chat_memory', [field], value)}
+                basePath="chat_memory"
+                hooks={fieldHooks}
+              />
             </CardContent>
           </Card>
         )}
@@ -1645,7 +1623,6 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
   }
 
   return (
-    <MemorySwitchProvider memoryEnabled={(sectionValues.a_memorix?.plugin as ConfigSectionData)?.enabled === true}>
     <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
       {tabGroups.map((tab) => (
         <TabsContent
@@ -1680,6 +1657,5 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
         </AlertDialogContent>
       </AlertDialog>
     </Tabs>
-    </MemorySwitchProvider>
   )
 }

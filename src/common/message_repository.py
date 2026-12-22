@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -85,6 +86,9 @@ def _build_message_conditions(
     *,
     session_id: str | None = None,
     user_id: str | None = None,
+    user_ids: Sequence[str] | None = None,
+    sender_name: str | None = None,
+    keyword: str | None = None,
     group_id: str | None = None,
     platform: str | None = None,
     message_id: str | None = None,
@@ -105,6 +109,23 @@ def _build_message_conditions(
         conditions.append(Messages.session_id == session_id)
     if user_id is not None:
         conditions.append(Messages.user_id == user_id)
+    if user_ids is not None:
+        conditions.append(col(Messages.user_id).in_(list(user_ids)))
+    if sender_name is not None:
+        needle = sender_name.strip().lower()
+        if needle:
+            conditions.append(
+                or_(
+                    func.lower(func.coalesce(Messages.user_cardname, "")).contains(needle, autoescape=True),
+                    func.lower(func.coalesce(Messages.user_nickname, "")).contains(needle, autoescape=True),
+                )
+            )
+    if keyword is not None:
+        kw = keyword.strip().lower()
+        if kw:
+            conditions.append(
+                func.lower(func.coalesce(Messages.processed_plain_text, "")).contains(kw, autoescape=True)
+            )
     if group_id is not None:
         conditions.append(Messages.group_id == group_id)
     if platform is not None:
@@ -129,10 +150,44 @@ def _build_message_conditions(
     return conditions
 
 
+def resolve_session_user_ids_by_name(session_id: str, sender_name: str) -> list[str]:
+    """按群名片或昵称解析当前会话中的全部匹配用户 ID（先精确匹配，再子串匹配，按最近发言排序）。"""
+    needle = sender_name.strip().lower()
+    if not session_id or not needle:
+        return []
+    cardname_lower = func.lower(func.coalesce(Messages.user_cardname, ""))
+    nickname_lower = func.lower(func.coalesce(Messages.user_nickname, ""))
+    with get_db_session(auto_commit=False) as session:
+        for match_expr in (
+            or_(cardname_lower == needle, nickname_lower == needle),
+            or_(
+                cardname_lower.contains(needle, autoescape=True),
+                nickname_lower.contains(needle, autoescape=True),
+            ),
+        ):
+            statement = (
+                select(Messages.user_id)
+                .where(
+                    Messages.session_id == session_id,
+                    Messages.message_id != "notice",
+                    match_expr,
+                )
+                .group_by(Messages.user_id)
+                .order_by(func.max(Messages.timestamp).desc())
+            )
+            uids = [str(uid).strip() for uid in session.exec(statement).all() if str(uid or "").strip()]
+            if uids:
+                return uids
+    return []
+
+
 def find_messages(
     *,
     session_id: str | None = None,
     user_id: str | None = None,
+    user_ids: Sequence[str] | None = None,
+    sender_name: str | None = None,
+    keyword: str | None = None,
     group_id: str | None = None,
     platform: str | None = None,
     message_id: str | None = None,
@@ -155,6 +210,9 @@ def find_messages(
     Args:
         session_id: 会话 ID 过滤。
         user_id: 用户 ID 过滤。
+        user_ids: 多用户 ID 集合过滤（传入空序列时直接返回空列表）。
+        sender_name: 发送者群名片或昵称子串过滤（大小写不敏感）。
+        keyword: 消息正文关键词子串过滤（大小写不敏感）。
         group_id: 群 ID 过滤。
         platform: 平台过滤。
         message_id: 消息 ID 过滤。
@@ -172,10 +230,15 @@ def find_messages(
     Returns:
         消息字典列表，如果出错则返回空列表。
     """
+    if user_ids is not None and not user_ids:
+        return []
     try:
         conditions = _build_message_conditions(
             session_id=session_id,
             user_id=user_id,
+            user_ids=user_ids,
+            sender_name=sender_name,
+            keyword=keyword,
             group_id=group_id,
             platform=platform,
             message_id=message_id,

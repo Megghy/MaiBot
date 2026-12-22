@@ -146,19 +146,14 @@ class MainSystem:
         with diagnostic_stage("startup.http"):
             self._start_http_server()
 
-        with diagnostic_stage("startup.import_memory_host"):
-            from src.A_memorix.host_service import a_memorix_host_service
         with diagnostic_stage("startup.import_mcp"):
             from src.mcp_module.service import get_mcp_service
         with diagnostic_stage("startup.import_expression_vector"):
             from src.services.expression_vector_service import expression_vector_service
 
-        a_memorix_host_service.register_config_reload_callback()
         get_mcp_service().register_config_reload_callback()
         with diagnostic_stage("startup.expression_vector_schedule"):
             expression_vector_service.start()
-        a_memorix_task = asyncio.create_task(a_memorix_host_service.start(), name="a_memorix_start")
-
         with diagnostic_stage("startup.first_background_dispatch"):
             await asyncio.sleep(0)
         # 模板扫描、路径解析和文件读取在线程中完成，避免占住主循环导致 Runner 握手超时。
@@ -175,15 +170,14 @@ class MainSystem:
 
         try:
             with diagnostic_stage("startup.wait_components"):
-                await asyncio.gather(plugin_runtime_task, a_memorix_task)
+                await plugin_runtime_task
                 await emoji_load_task
         except Exception:
-            for task in (plugin_runtime_task, a_memorix_task, emoji_load_task):
+            for task in (plugin_runtime_task, emoji_load_task):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(
                 plugin_runtime_task,
-                a_memorix_task,
                 emoji_load_task,
                 return_exceptions=True,
             )
@@ -195,13 +189,11 @@ class MainSystem:
         # 初始化聊天管理器
         from src.chat.message_receive.chat_manager import chat_manager
         from src.maisaka.memory.chat_memory import chat_memory_service
-        from src.services.memory_flow_service import memory_automation_service
 
         await chat_manager.initialize()
         asyncio.create_task(chat_manager.regularly_save_sessions())
 
         logger.info(t("startup.chat_manager_initialized"))
-        await memory_automation_service.start()
         chat_memory_service.register_config_reload_callback()
         await chat_memory_service.start()
 
@@ -322,21 +314,17 @@ async def main() -> None:
         if system.watchdog_task is not None:
             system.watchdog_task.cancel()
             system.watchdog_task = None
-        from src.A_memorix.host_service import a_memorix_host_service
         from src.chat.image_system.image_manager import image_manager
         from src.emoji_system.emoji_manager import emoji_manager
         from src.mcp_module.service import get_mcp_service
         from src.plugin_runtime.integration import get_plugin_runtime_manager
         from src.services.expression_vector_service import expression_vector_service
         from src.maisaka.memory.chat_memory import chat_memory_service
-        from src.services.memory_flow_service import memory_automation_service
 
         emoji_manager.shutdown()
         await image_manager.shutdown()
         await expression_vector_service.stop()
-        await memory_automation_service.shutdown()
         await chat_memory_service.shutdown()
-        await a_memorix_host_service.stop()
         await get_plugin_runtime_manager().bridge_event("on_stop")
         await get_plugin_runtime_manager().stop()
         await async_task_manager.stop_and_wait_all_tasks()

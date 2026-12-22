@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 from typing import Any
+import math
 import re
 import sqlite3
 
@@ -62,14 +64,57 @@ CREATE TABLE IF NOT EXISTS session_meta (
 """
 _TOKENS_RE = re.compile(r"[a-zA-Z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+")
 _MEMORY_ROWS = """
-    SELECT 'person_memory' AS target_type, id, person_name AS title, content, status
+    SELECT 'person_memory' AS target_type, id, person_name AS title, content, status,
+           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts
     FROM person_memories WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
-    SELECT 'group_lore', id, title, content, status FROM group_lore WHERE session_id = ? AND status = 'active'
+    SELECT 'group_lore', id, title, content, status,
+           coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts
+    FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
-    SELECT 'compartment', id, title, p1, 'active' FROM compartments WHERE session_id = ?
+    SELECT 'compartment', id, title, p1, 'active', end_ts AS ref_ts
+    FROM compartments WHERE session_id = ?
 """
 _CAP_ORDER = "importance DESC, seen_count DESC, updated_at DESC, id DESC"
+_DECAY_PER_DAY = {"CORE": 0.05, "BANTER": 0.45, "group_lore": 0.35}
+_FREQ_WEIGHT = 6.0
+_PASSIVE_FADE_MIN_AGE_DAYS = 60.0
+_PASSIVE_FADE_FLOOR = 25.0
+
+
+def parse_memory_timestamp(ts: str | None) -> datetime | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def memory_age_days(ts: str | None, now: datetime) -> float:
+    parsed = parse_memory_timestamp(ts)
+    if parsed is None:
+        return 0.0
+    ref = now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    return max(0.0, (ref - parsed).total_seconds() / 86400.0)
+
+
+def effective_strength(
+    importance: int,
+    seen_count: int,
+    last_seen_at: str | None,
+    *,
+    kind: str,
+    now: datetime,
+) -> float:
+    decay_rate = _DECAY_PER_DAY.get(kind, _DECAY_PER_DAY["BANTER"])
+    freq_bonus = _FREQ_WEIGHT * math.log2(max(1, int(seen_count)))
+    return float(importance) + freq_bonus - decay_rate * memory_age_days(last_seen_at, now)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 type MemoryKey = tuple[str, int]
 type RowData = dict[str, Any]
@@ -108,6 +153,7 @@ class ChatMemoryStore:
         try:
             self._db.executescript("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             self._db.executescript(_SCHEMA)
+            self._repair_missing_fts()
         except BaseException:
             self._db.close()
             raise
@@ -145,6 +191,73 @@ class ChatMemoryStore:
             "INSERT INTO memory_fts VALUES (?, ?, ?, ?)", (target_type, target_id, session_id, tokenize_for_fts(text))
         )
 
+    def _repair_missing_fts(self) -> int:
+        with self.transaction() as db:
+            indexed = {(row[0], row[1]) for row in db.execute("SELECT target_type, target_id FROM memory_fts").fetchall()}
+            rows = db.execute(
+                """
+                SELECT 'person_memory' AS target_type, id, session_id, person_name AS title, content
+                FROM person_memories WHERE status IN ('active', 'archived')
+                UNION ALL
+                SELECT 'group_lore', id, session_id, title, content
+                FROM group_lore WHERE status IN ('active', 'archived')
+                UNION ALL
+                SELECT 'compartment', id, session_id, title, p1
+                FROM compartments
+                """
+            ).fetchall()
+            missing = [
+                (row["target_type"], row["id"], row["session_id"], tokenize_for_fts(f"{row['title']} {row['content']}"))
+                for row in rows
+                if (row["target_type"], row["id"]) not in indexed
+            ]
+            if not missing:
+                return 0
+            db.executemany("INSERT INTO memory_fts VALUES (?, ?, ?, ?)", missing)
+            return len(missing)
+
+    def search_archived_fts(
+        self,
+        session_id: str,
+        target_type: str,
+        text: str,
+        limit: int,
+        *,
+        person_id: str = "",
+        exclude_ids: Sequence[int] = (),
+    ) -> list[dict[str, Any]]:
+        tokens = dict.fromkeys(tokenize_for_fts(text).split())
+        if not tokens:
+            return []
+        query = " OR ".join(f'"{token}"' for token in tokens)
+        exclude_clause = ""
+        exclude_params: list[Any] = []
+        if exclude_ids:
+            binds = ", ".join("?" for _ in exclude_ids)
+            exclude_clause = f" AND t.id NOT IN ({binds})"
+            exclude_params = list(exclude_ids)
+        if target_type == "person_memory":
+            rows = self.rows(
+                f"SELECT t.* FROM memory_fts AS f "
+                f"JOIN person_memories AS t ON f.target_type = 'person_memory' AND f.target_id = t.id "
+                f"WHERE f.memory_fts MATCH ? AND f.session_id = ? "
+                f"AND t.session_id = ? AND t.person_id = ? AND t.status = 'archived'{exclude_clause} "
+                f"ORDER BY f.rank, f.rowid LIMIT ?",
+                (query, session_id, session_id, person_id, *exclude_params, limit),
+            )
+        elif target_type == "group_lore":
+            rows = self.rows(
+                f"SELECT t.* FROM memory_fts AS f "
+                f"JOIN group_lore AS t ON f.target_type = 'group_lore' AND f.target_id = t.id "
+                f"WHERE f.memory_fts MATCH ? AND f.session_id = ? "
+                f"AND t.session_id = ? AND t.status = 'archived'{exclude_clause} "
+                f"ORDER BY f.rank, f.rowid LIMIT ?",
+                (query, session_id, session_id, *exclude_params, limit),
+            )
+        else:
+            return []
+        return [dict(row) for row in rows]
+
     def upsert_fts(self, target_type: str, target_id: int, session_id: str, text: str) -> None:
         with self.transaction() as db:
             self._write_fts(db, target_type, target_id, session_id, text)
@@ -152,6 +265,37 @@ class ChatMemoryStore:
     def reindex_text(self, db: sqlite3.Connection, key: MemoryKey, session_id: str, text: str) -> None:
         self._write_fts(db, *key, session_id, text)
         db.execute("DELETE FROM memory_embeddings WHERE target_type = ? AND target_id = ?", key)
+
+    def sync_person_name_in_tx(
+        self, db: sqlite3.Connection, session_id: str, person_id: str, person_name: str
+    ) -> int:
+        if not person_id or not person_name or person_name == person_id:
+            return 0
+        rows = db.execute(
+            "SELECT id, content FROM person_memories "
+            "WHERE session_id = ? AND person_id = ? AND status IN ('active', 'archived') AND person_name != ?",
+            (session_id, person_id, person_name),
+        ).fetchall()
+        if rows:
+            db.execute(
+                "UPDATE person_memories SET person_name = ? "
+                "WHERE session_id = ? AND person_id = ? AND status IN ('active', 'archived') AND person_name != ?",
+                (person_name, session_id, person_id, person_name),
+            )
+            for row in rows:
+                self._write_fts(db, "person_memory", row["id"], session_id, f"{person_name} {row['content']}")
+        cand_cursor = db.execute(
+            "UPDATE person_candidates SET person_name = ? "
+            "WHERE session_id = ? AND person_id = ? AND status = 'pending' AND person_name != ?",
+            (person_name, session_id, person_id, person_name),
+        )
+        return len(rows) + (cand_cursor.rowcount or 0)
+
+    def sync_person_name(self, session_id: str, person_id: str, person_name: str) -> int:
+        if not person_id or not person_name:
+            return 0
+        with self.transaction() as db:
+            return self.sync_person_name_in_tx(db, session_id, person_id, person_name)
 
     def upsert_embedding(
         self, target_type: str, target_id: int, session_id: str, model_id: str, embedding: Sequence[float]
@@ -191,6 +335,26 @@ class ChatMemoryStore:
         top = np.argsort(-scores, kind="stable")[:limit]
         return {(rows[i][0], rows[i][1]): float(scores[i]) for i in top}
 
+    def score_vector_keys(
+        self, session_id: str, model_id: str, embedding: Sequence[float], keys: Sequence[MemoryKey]
+    ) -> dict[MemoryKey, float]:
+        if not keys:
+            return {}
+        vector = normalize_vector(embedding)
+        binds = ", ".join("(?, ?)" for _ in keys)
+        params = [value for key in keys for value in key]
+        rows = self.rows(
+            f"SELECT target_type, target_id, embedding FROM memory_embeddings "
+            f"WHERE session_id = ? AND model_id = ? AND length(embedding) = ? "
+            f"AND (target_type, target_id) IN (VALUES {binds})",
+            (session_id, model_id, vector.nbytes, *params),
+        )
+        if not rows:
+            return {}
+        matrix = np.frombuffer(b"".join(row[2] for row in rows), dtype=np.float32).reshape(len(rows), vector.size)
+        scores = matrix @ vector
+        return {(rows[i][0], rows[i][1]): float(scores[i]) for i in range(len(rows))}
+
     def memories(self, session_id: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, sqlite3.Row]:
         if not keys:
             return {}
@@ -202,39 +366,346 @@ class ChatMemoryStore:
         )
         return {(row["target_type"], row["id"]): row for row in rows}
 
-    def enforce_caps(self, db: sqlite3.Connection, session_id: str, core: int, banter: int, lore: int) -> int:
-        people = db.execute(
-            f"""
-            UPDATE person_memories SET status = 'archived' WHERE id IN (
-                SELECT id FROM (
-                    SELECT id, category, row_number() OVER (PARTITION BY person_id, category ORDER BY {_CAP_ORDER}) AS n
-                    FROM person_memories WHERE session_id = ? AND status = 'active'
-                ) WHERE n > CASE category WHEN 'CORE' THEN ? ELSE ? END
+    def memory_details(self, session_id: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, dict[str, Any]]:
+        if not keys:
+            return {}
+        grouped: dict[str, list[int]] = {}
+        for target_type, target_id in keys:
+            grouped.setdefault(target_type, []).append(target_id)
+        results: dict[MemoryKey, dict[str, Any]] = {}
+        if ids := grouped.get("person_memory"):
+            binds = ", ".join("?" for _ in ids)
+            rows = self.rows(
+                f"SELECT id, person_id, person_name, category, content, importance, seen_count, status, "
+                f"first_seen_at, last_seen_at, updated_at "
+                f"FROM person_memories WHERE session_id = ? AND status IN ('active', 'archived') AND id IN ({binds})",
+                (session_id, *ids),
             )
-        """,
-            (session_id, core, banter),
-        ).rowcount
-        groups = db.execute(
-            f"""
-            UPDATE group_lore SET status = 'archived' WHERE id IN (
-                SELECT id FROM group_lore WHERE session_id = ? AND status = 'active'
-                ORDER BY {_CAP_ORDER} LIMIT -1 OFFSET ?
+            for row in rows:
+                item = dict(row)
+                item["target_type"] = "person_memory"
+                item["title"] = item["person_name"]
+                results[("person_memory", row["id"])] = item
+        if ids := grouped.get("group_lore"):
+            binds = ", ".join("?" for _ in ids)
+            rows = self.rows(
+                f"SELECT id, title, content, importance, seen_count, status, last_seen_at, updated_at "
+                f"FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived') AND id IN ({binds})",
+                (session_id, *ids),
             )
-        """,
-            (session_id, lore),
-        ).rowcount
-        self.remove_archived_lore_indexes(db, session_id)
-        return people + groups
+            for row in rows:
+                item = dict(row)
+                item["target_type"] = "group_lore"
+                results[("group_lore", row["id"])] = item
+        if ids := grouped.get("compartment"):
+            binds = ", ".join("?" for _ in ids)
+            rows = self.rows(
+                f"SELECT id, seq, start_ts, end_ts, participants_json, title, p1, p2, p4, importance, msg_count "
+                f"FROM compartments WHERE session_id = ? AND id IN ({binds})",
+                (session_id, *ids),
+            )
+            for row in rows:
+                item = dict(row)
+                item["target_type"] = "compartment"
+                item["content"] = item["p1"]
+                item["status"] = "active"
+                results[("compartment", row["id"])] = item
+        return results
+
+    def list_compartments(
+        self,
+        session_id: str,
+        *,
+        start_iso: str | None = None,
+        end_iso: str | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        where = ["session_id = ?"]
+        params: list[Any] = [session_id]
+        if start_iso:
+            where.append("end_ts >= ?")
+            params.append(start_iso)
+        if end_iso:
+            where.append("start_ts <= ?")
+            params.append(end_iso)
+        rows = self.rows(
+            f"SELECT id, seq, start_ts, end_ts, participants_json, title, p1, p2, p4, importance, msg_count "
+            f"FROM compartments WHERE {' AND '.join(where)} ORDER BY end_ts DESC, seq DESC LIMIT ?",
+            (*params, limit),
+        )
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["target_type"] = "compartment"
+            item["content"] = item["p1"]
+            item["status"] = "active"
+            items.append(item)
+        return items
+
+    def list_group_lore(
+        self,
+        session_id: str,
+        *,
+        include_archived: bool = False,
+        start_iso: str | None = None,
+        end_iso: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        status_clause = "status IN ('active', 'archived')" if include_archived else "status = 'active'"
+        where = ["session_id = ?", status_clause]
+        params: list[Any] = [session_id]
+        ts_expr = "coalesce(nullif(last_seen_at, ''), updated_at)"
+        if start_iso:
+            where.append(f"{ts_expr} != '' AND {ts_expr} >= ?")
+            params.append(start_iso)
+        if end_iso:
+            where.append(f"{ts_expr} != '' AND {ts_expr} <= ?")
+            params.append(end_iso)
+        order = f"status = 'active' DESC, {_CAP_ORDER}" if include_archived else _CAP_ORDER
+        rows = self.rows(
+            f"SELECT id, title, content, importance, seen_count, status, last_seen_at, updated_at "
+            f"FROM group_lore WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
+            (*params, limit),
+        )
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["target_type"] = "group_lore"
+            items.append(item)
+        return items
+
+    def find_person_memories(
+        self,
+        session_id: str,
+        *,
+        person_id: str = "",
+        person_name: str = "",
+        include_archived: bool = True,
+        start_iso: str | None = None,
+        end_iso: str | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        status_clause = "status IN ('active', 'archived')" if include_archived else "status = 'active'"
+        order_clause = (
+            f"status = 'active' DESC, CASE category WHEN 'CORE' THEN 0 ELSE 1 END, {_CAP_ORDER}"
+        )
+        time_clauses: list[str] = []
+        time_params: list[Any] = []
+        ts_expr = "coalesce(nullif(last_seen_at, ''), updated_at)"
+        if start_iso:
+            time_clauses.append(f"{ts_expr} != '' AND {ts_expr} >= ?")
+            time_params.append(start_iso)
+        if end_iso:
+            time_clauses.append(f"{ts_expr} != '' AND {ts_expr} <= ?")
+            time_params.append(end_iso)
+        time_sql = (" AND " + " AND ".join(time_clauses)) if time_clauses else ""
+
+        clean_id = person_id.strip()
+        clean_name = person_name.strip()
+        if clean_id:
+            rows = self.rows(
+                f"SELECT id, person_id, person_name, category, content, importance, seen_count, status, "
+                f"first_seen_at, last_seen_at, updated_at "
+                f"FROM person_memories WHERE session_id = ? AND person_id = ? AND {status_clause}{time_sql} "
+                f"ORDER BY {order_clause} LIMIT ?",
+                (session_id, clean_id, *time_params, limit),
+            )
+        elif clean_name:
+            rows = self.rows(
+                f"SELECT id, person_id, person_name, category, content, importance, seen_count, status, "
+                f"first_seen_at, last_seen_at, updated_at "
+                f"FROM person_memories WHERE session_id = ? "
+                f"AND (person_id = ? OR person_name = ? COLLATE NOCASE) AND {status_clause}{time_sql} "
+                f"ORDER BY {order_clause} LIMIT ?",
+                (session_id, clean_name, clean_name, *time_params, limit),
+            )
+            if not rows:
+                pattern = f"%{_escape_like(clean_name)}%"
+                rows = self.rows(
+                    f"SELECT id, person_id, person_name, category, content, importance, seen_count, status, "
+                    f"first_seen_at, last_seen_at, updated_at "
+                    f"FROM person_memories WHERE session_id = ? "
+                    f"AND person_name LIKE ? ESCAPE '\\' COLLATE NOCASE AND {status_clause}{time_sql} "
+                    f"ORDER BY {order_clause} LIMIT ?",
+                    (session_id, pattern, *time_params, limit),
+                )
+        else:
+            rows = self.rows(
+                f"SELECT id, person_id, person_name, category, content, importance, seen_count, status, "
+                f"first_seen_at, last_seen_at, updated_at "
+                f"FROM person_memories WHERE session_id = ? AND {status_clause}{time_sql} "
+                f"ORDER BY {order_clause} LIMIT ?",
+                (session_id, *time_params, limit),
+            )
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["target_type"] = "person_memory"
+            item["title"] = item["person_name"]
+            items.append(item)
+        return items
+
+    def _session_reference_time(
+        self,
+        db: sqlite3.Connection,
+        session_id: str,
+        person_rows: Sequence[sqlite3.Row],
+        lore_rows: Sequence[sqlite3.Row],
+        now: datetime | None = None,
+    ) -> datetime:
+        if now is not None:
+            return now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+        timestamps: list[datetime] = []
+        for row in (*person_rows, *lore_rows):
+            if (dt := parse_memory_timestamp(row["last_seen_at"] or row["updated_at"])) is not None:
+                timestamps.append(dt)
+        comp = db.execute(
+            "SELECT max(end_ts) AS latest FROM compartments WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if comp is not None and (dt := parse_memory_timestamp(comp["latest"])) is not None:
+            timestamps.append(dt)
+        return max(timestamps) if timestamps else datetime.now(timezone.utc)
 
     @staticmethod
-    def remove_archived_lore_indexes(db: sqlite3.Connection, session_id: str) -> None:
-        for table in ("memory_embeddings", "memory_fts"):
-            db.execute(
-                f"""DELETE FROM {table} WHERE target_type = 'group_lore' AND session_id = ? AND target_id IN (
-                SELECT id FROM group_lore WHERE session_id = ? AND status = 'archived'
-            )""",
-                (session_id, session_id),
+    def _select_archive_ids(
+        rows: Sequence[sqlite3.Row],
+        *,
+        kind: str,
+        cap: int,
+        ref_now: datetime,
+        allow_passive_fade: bool,
+    ) -> list[int]:
+        scored = []
+        for row in rows:
+            ref_ts = row["last_seen_at"] or row["updated_at"]
+            score = effective_strength(row["importance"], row["seen_count"], ref_ts, kind=kind, now=ref_now)
+            age = memory_age_days(ref_ts, ref_now)
+            scored.append((score, age, row))
+        scored.sort(
+            key=lambda item: (
+                round(item[0], 6),
+                item[2]["importance"],
+                item[2]["seen_count"],
+                item[2]["updated_at"],
+                item[2]["id"],
+            ),
+            reverse=True,
+        )
+        return [
+            row["id"]
+            for idx, (score, age, row) in enumerate(scored)
+            if idx >= cap or (allow_passive_fade and age >= _PASSIVE_FADE_MIN_AGE_DAYS and score < _PASSIVE_FADE_FLOOR)
+        ]
+
+    def enforce_caps(
+        self,
+        db: sqlite3.Connection,
+        session_id: str,
+        core: int,
+        banter: int,
+        lore: int,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        person_rows = db.execute(
+            "SELECT id, person_id, category, importance, seen_count, last_seen_at, updated_at "
+            "FROM person_memories WHERE session_id = ? AND status = 'active'",
+            (session_id,),
+        ).fetchall()
+        lore_rows = db.execute(
+            "SELECT id, importance, seen_count, last_seen_at, updated_at "
+            "FROM group_lore WHERE session_id = ? AND status = 'active'",
+            (session_id,),
+        ).fetchall()
+        ref_now = self._session_reference_time(db, session_id, person_rows, lore_rows, now=now)
+
+        grouped_people: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for row in person_rows:
+            grouped_people.setdefault((row["person_id"], row["category"]), []).append(row)
+
+        archive_person_ids: list[int] = []
+        for (_pid, category), items in grouped_people.items():
+            archive_person_ids.extend(
+                self._select_archive_ids(
+                    items,
+                    kind=category,
+                    cap=core if category == "CORE" else banter,
+                    ref_now=ref_now,
+                    allow_passive_fade=category != "CORE",
+                )
             )
+        archive_lore_ids = self._select_archive_ids(
+            lore_rows,
+            kind="group_lore",
+            cap=lore,
+            ref_now=ref_now,
+            allow_passive_fade=True,
+        )
+
+        archived_count = 0
+        if archive_person_ids:
+            binds = ", ".join("?" for _ in archive_person_ids)
+            archived_count += db.execute(
+                f"UPDATE person_memories SET status = 'archived' WHERE id IN ({binds})",
+                archive_person_ids,
+            ).rowcount
+        if archive_lore_ids:
+            binds = ", ".join("?" for _ in archive_lore_ids)
+            archived_count += db.execute(
+                f"UPDATE group_lore SET status = 'archived' WHERE id IN ({binds})",
+                archive_lore_ids,
+            ).rowcount
+        return archived_count
+
+    def reactivate_memories(
+        self,
+        session_id: str,
+        keys: Sequence[MemoryKey],
+        core: int,
+        banter: int,
+        lore: int,
+        *,
+        now: datetime | None = None,
+    ) -> list[MemoryKey]:
+        if not keys:
+            return []
+        ref_now = (
+            now.astimezone(timezone.utc)
+            if now is not None and now.tzinfo is not None
+            else (now.replace(tzinfo=timezone.utc) if now is not None else datetime.now(timezone.utc))
+        )
+        now_iso = ref_now.isoformat(timespec="microseconds")
+        touched: list[MemoryKey] = []
+        with self.transaction() as db:
+            for target_type, target_id in dict.fromkeys(keys):
+                if target_type == "person_memory":
+                    table = "person_memories"
+                elif target_type == "group_lore":
+                    table = "group_lore"
+                else:
+                    continue
+                cursor = db.execute(
+                    f"UPDATE {table} SET status = 'active', seen_count = seen_count + 1, "
+                    f"last_seen_at = ?, updated_at = ? "
+                    f"WHERE session_id = ? AND id = ? AND status = 'archived'",
+                    (now_iso, now_iso, session_id, target_id),
+                )
+                if cursor.rowcount:
+                    touched.append((target_type, target_id))
+            if not touched:
+                return []
+            self.enforce_caps(db, session_id, core, banter, lore, now=ref_now)
+            still_active: list[MemoryKey] = []
+            for target_type, target_id in touched:
+                table = "person_memories" if target_type == "person_memory" else "group_lore"
+                row = db.execute(
+                    f"SELECT status FROM {table} WHERE session_id = ? AND id = ?",
+                    (session_id, target_id),
+                ).fetchone()
+                if row is not None and row["status"] == "active":
+                    still_active.append((target_type, target_id))
+            return still_active
 
     def missing_embedding_items(self, session_id: str) -> list[tuple[MemoryKey, str]]:
         rows = self.rows(

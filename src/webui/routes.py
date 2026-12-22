@@ -26,7 +26,7 @@ from src.webui.routers.data_transfer import router as data_transfer_router
 from src.webui.routers.emoji import router as emoji_router
 from src.webui.routers.expression import router as expression_router
 from src.webui.routers.jargon import router as jargon_router
-from src.webui.routers.memory import router as memory_router
+from src.webui.routers.chat_memory import router as chat_memory_router
 from src.webui.routers.mcp import router as mcp_router
 from src.webui.routers.model import router as model_router
 from src.webui.routers.news import router as news_router
@@ -85,7 +85,7 @@ router.include_router(model_router)
 # 注册首页资讯路由
 router.include_router(news_router)
 # 注册长期记忆管理路由
-router.include_router(memory_router)
+router.include_router(chat_memory_router)
 # 注册 WebSocket 认证路由
 router.include_router(ws_auth_router)
 # 注册统一 WebSocket 路由

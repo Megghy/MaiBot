@@ -97,7 +97,11 @@ CONTEXT_SELECTION_CACHE_STABILITY_RATIO = 2.0
 FOCUS_PLANNER_FINAL_USER_REMINDER_TEMPLATE = (
     "你需要输出对{bot_name}发言的分析，视情况输出文本内容的分析，思考是否进行工具调用"
 )
-PLANNER_FINAL_USER_REMINDER = "请你进行分析，是不调用工具，进行思考和等待\n还是使用工具搜集处理信息或使用reply回复"
+PLANNER_FINAL_USER_REMINDER = (
+    "请你进行分析，是不调用工具，进行思考和等待\n"
+    "还是使用工具搜集处理信息或使用reply回复；若已通过工具拿到足以支撑接话的有效线索，直接调用reply收口，不要反复换词重搜；"
+    "若群友提出“你记错了/忘掉这件事”，先结合上下文语气判断是否明显在开玩笑起哄——明显玩梗不要改删记忆，认真纠错或要求遗忘时先查记忆编号再调用manage_memory，实在难辨时涉及隐私或明确点名要求可配合处理或顺口确认"
+)
 PASSIVE_PLANNER_FINAL_USER_REMINDERS = {
     "zh-CN": "需要信息或操作时调用工具；决定发言时直接输出指导正文，不附带工具调用；不发言用 stop，需要稍后判断用 wait。",
     "en-US": "Use tools for information or actions. To speak, output guidance without tool calls. Use stop to stay silent, or wait to reconsider later.",

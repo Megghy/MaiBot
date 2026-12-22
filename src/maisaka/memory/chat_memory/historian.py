@@ -112,14 +112,16 @@ def _person_candidates(result: dict[str, Any], names: dict[str, str]) -> list[Ro
         if kind not in ("core", "banter") or not content or not name:
             continue
         tone = item.get("tone_tag")
-        if not content.startswith(name):
-            content = f"{name} {content}"
+        if content.startswith(name) and len(content) > len(name) and content[len(name)] in " ：:·,，":
+            stripped = content[len(name) :].lstrip(" ：:·,，")
+            if stripped:
+                content = stripped
         candidates.append(
             dict(
                 person_id=str(uid),
                 person_name=name,
                 kind=kind,
-                content=content[:35],
+                content=content[:56],
                 tone_tag=tone if tone in ("fact", "self_deprecation", "joke") else "fact",
             )
         )

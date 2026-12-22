@@ -2,7 +2,7 @@
  * useFeatureStatus —— 功能启用状态领域 hook（页面逻辑下沉）。
  *
  * 收编 index.tsx 的 featureStatus 状态机与 fetchFeatureStatus：
- * 通过 getBotConfigCached / getModelConfigCached 解析记忆（a_memorix.plugin.enabled）
+ * 通过 getBotConfigCached / getModelConfigCached 解析记忆（chat_memory.enabled）
  * 与视觉（model_task_config.vlm.model_list 是否含有效模型）开关。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -41,8 +41,7 @@ export function useFeatureStatus() {
         unknown
       >
       const botConfig = (botPayload.config ?? botPayload) as Record<string, unknown>
-      const memorixConfig = (botConfig.a_memorix ?? {}) as Record<string, unknown>
-      const memorixPlugin = (memorixConfig.plugin ?? {}) as Record<string, unknown>
+      const chatMemoryConfig = (botConfig.chat_memory ?? {}) as Record<string, unknown>
 
       const modelPayload =
         modelConfigResult.status === 'fulfilled'
@@ -60,7 +59,7 @@ export function useFeatureStatus() {
       )
 
       setFeatureStatus({
-        memoryEnabled: memorixPlugin.enabled === true,
+        memoryEnabled: chatMemoryConfig.enabled === true,
         visualEnabled: hasVlmModel,
       })
     } catch (error) {

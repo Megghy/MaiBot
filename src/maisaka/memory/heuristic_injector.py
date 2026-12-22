@@ -2,32 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from time import time
 from typing import Optional, Sequence
-import asyncio
 import re
 
 from src.chat.message_receive.chat_manager import BotChatSession, chat_manager
 from src.chat.message_receive.message import SessionMessage
 from src.chat.utils.utils import is_bot_self
-from src.common.data_models.message_component_data_model import AtComponent, ReplyComponent
-from src.common.logger import get_logger
-from src.common.message_repository import count_messages, find_messages
-from src.common.prompt_i18n import load_prompt
+from src.common.message_repository import find_messages
 from src.common.utils.math_utils import format_prompt_short_datetime
 from src.config.config import global_config
-from src.person_info.person_info import get_person_id
-from src.services.llm_service import LLMServiceClient
-from src.services.memory_service import MemoryHit, memory_service
-
-logger = get_logger("maisaka_heuristic_memory")
+from src.maisaka.memory.chat_memory import chat_memory_service
 
 HEURISTIC_MEMORY_REFERENCE_MARKER = "【启发式记忆-内部参考】"
-_SOURCE_CHAT_SUMMARY_PREFIX = "chat_summary:"
-_SOURCE_PERSON_FACT_PREFIX = "person_fact:"
-
 _SELF_HISTORY_LOOKBACK_SECONDS = 7 * 86400
 _SELF_HISTORY_FETCH_LIMIT = 2500
 _SELF_HISTORY_MAX_RELEVANT = 3
@@ -102,26 +91,12 @@ def _extract_text_features(text: str) -> tuple[set[str], set[str], set[str]]:
     return chars, topic_chars, bigrams | words
 
 
-@dataclass
-class HeuristicMemoryRecallState:
-    """单个聊天流的启发式记忆运行时状态。"""
-
-    last_recall_at: float = 0.0
-    last_message_count: int = 0
-    cached_reference: str = ""
-    cache_expires_at: float = 0.0
-    last_focus_key: str = ""
-
-
 @dataclass(frozen=True)
 class HeuristicMemoryContext:
-    """一次启发式记忆召回的上下文。"""
+    """一次启发式记忆与历史发言注入的上下文。"""
 
     session: BotChatSession
     recent_messages: list[SessionMessage]
-    active_person_ids: set[str] = field(default_factory=set)
-    total_message_count: int = 0
-    focus_messages: list[SessionMessage] = field(default_factory=list)
     focus_query: str = ""
     window_start_time: float = 0.0
 
@@ -146,14 +121,7 @@ def _format_exchange_line(index: int, ex: _SelfReplyExchange) -> str:
 
 
 class HeuristicMemoryInjector:
-    """根据当前聊天流印象与焦点消息自然拉起长期记忆与跨窗口自身历史发言。"""
-
-    def __init__(self) -> None:
-        self._states: dict[str, HeuristicMemoryRecallState] = {}
-        self._impression_client = LLMServiceClient(
-            task_name="utils",
-            request_type="heuristic_memory_impression",
-        )
+    """根据聊天记忆与跨窗口自身历史发言构造内部参考。"""
 
     async def build_injection_message(
         self,
@@ -162,25 +130,13 @@ class HeuristicMemoryInjector:
         anchor_message: Optional[SessionMessage] = None,
         source_messages: Optional[Sequence[SessionMessage]] = None,
     ) -> str:
-        """构造给 Planner/Replyer 共享的一次性启发式记忆与跨窗口自身发言参考。"""
-
-        config = global_config.a_memorix.integration
-        chat_memory_enabled = bool(getattr(getattr(global_config, "chat_memory", None), "enabled", False))
-        if not chat_memory_enabled and not config.heuristic_memory_recall_enabled:
-            self.clear_session_reference(session_id)
+        if not global_config.chat_memory.enabled:
             return ""
-
         session = chat_manager.get_existing_session_by_session_id(session_id)
         if session is None:
-            logger.debug(f"启发式记忆跳过：无法解析真实聊天流 session_id={session_id!r}")
             return ""
 
-        window_size = max(1, config.heuristic_memory_recall_window_size)
-        total_message_count = count_messages(session_id=session.session_id)
-        if total_message_count <= 0:
-            self.clear_session_reference(session.session_id)
-            return ""
-
+        window_size = max(1, global_config.chat_memory.window_max_messages)
         recent_messages = find_messages(
             session_id=session.session_id,
             limit=window_size,
@@ -188,135 +144,24 @@ class HeuristicMemoryInjector:
             filter_command=True,
         )
         if not recent_messages:
-            self.clear_session_reference(session.session_id)
             return ""
 
-        focus_msgs = self._collect_focus_messages(anchor_message, source_messages, recent_messages)
-        focus_query = self._build_focus_query(focus_msgs)
-        window_start_time = self._resolve_window_start_time(recent_messages)
-
+        focus_messages = self._collect_focus_messages(anchor_message, source_messages, recent_messages)
         context = HeuristicMemoryContext(
             session=session,
             recent_messages=recent_messages,
-            active_person_ids=self._collect_active_person_ids(recent_messages),
-            total_message_count=total_message_count,
-            focus_messages=focus_msgs,
-            focus_query=focus_query,
-            window_start_time=window_start_time,
+            focus_query=self._build_focus_query(focus_messages),
+            window_start_time=self._resolve_window_start_time(recent_messages),
         )
-
-        if chat_memory_enabled:
-            from src.maisaka.memory.chat_memory import chat_memory_service
-
-            long_term_section = await chat_memory_service.build_recall_injection(
-                session_id=session.session_id,
-                anchor_message=anchor_message,
-                source_messages=source_messages,
-                recent_messages=recent_messages,
-            )
-        else:
-            long_term_section = await self._resolve_long_term_section(context)
+        long_term_section = await chat_memory_service.build_recall_injection(
+            session_id=session.session_id,
+            anchor_message=anchor_message,
+            source_messages=source_messages,
+            recent_messages=recent_messages,
+        )
         self_history_section = self._build_self_reply_history_section(context)
-
-        sections = [sec for sec in (long_term_section, self_history_section) if sec.strip()]
-        if not sections:
-            return ""
-        return f"{HEURISTIC_MEMORY_REFERENCE_MARKER}\n" + "\n\n".join(sections)
-
-    async def _resolve_long_term_section(self, context: HeuristicMemoryContext) -> str:
-        config = global_config.a_memorix.integration
-        session_id = context.session.session_id
-        state = self._states.setdefault(session_id, HeuristicMemoryRecallState())
-        now = time()
-        cache_ttl = config.heuristic_memory_recall_cache_ttl_seconds
-        focus_key = context.focus_query.strip()
-        same_focus = not focus_key or focus_key == state.last_focus_key
-
-        if state.cached_reference and cache_ttl > 0 and now < state.cache_expires_at and same_focus:
-            return state.cached_reference
-
-        can_trigger = self._can_trigger(
-            state=state,
-            total_message_count=context.total_message_count,
-            now=now,
-            min_interval_seconds=config.heuristic_memory_recall_min_interval_seconds,
-            min_new_messages=config.heuristic_memory_recall_min_new_messages,
-            focus_changed=bool(focus_key and focus_key != state.last_focus_key),
-        )
-        if not can_trigger:
-            if focus_key and focus_key != state.last_focus_key:
-                try:
-                    hits = await self._search_related_memory(focus_key, context)
-                    direct_section = self._format_long_term_section(
-                        hits,
-                        max_chars=config.heuristic_memory_recall_max_chars,
-                    )
-                    if direct_section:
-                        state.last_focus_key = focus_key
-                        state.cached_reference = direct_section
-                        state.cache_expires_at = now + cache_ttl if cache_ttl > 0 else 0.0
-                        return direct_section
-                except Exception as exc:
-                    logger.debug(f"启发式焦点记忆直搜失败，已跳过: {exc}")
-            if state.cached_reference and cache_ttl > 0 and now < state.cache_expires_at:
-                return state.cached_reference
-            return ""
-
-        try:
-            impression = await self._build_chat_impression(context)
-            query = impression or focus_key
-            if not query:
-                self.clear_session_reference(session_id)
-                return ""
-            hits = await self._search_related_memory(query, context)
-            section = self._format_long_term_section(
-                hits,
-                max_chars=config.heuristic_memory_recall_max_chars,
-            )
-        except Exception as exc:
-            self.clear_session_reference(session_id)
-            logger.debug(f"启发式记忆自然拉起失败，已跳过: {exc}", exc_info=True)
-            return ""
-
-        state.last_recall_at = now
-        state.last_message_count = context.total_message_count
-        state.last_focus_key = focus_key
-        state.cached_reference = section
-        state.cache_expires_at = now + cache_ttl if (section and cache_ttl > 0) else 0.0
-        if section:
-            logger.info(
-                f"启发式记忆自然拉起成功: session_id={session_id} "
-                f"hits={len(hits)} total_messages={context.total_message_count}"
-            )
-        return section
-
-    def clear_session_reference(self, session_id: str) -> None:
-        """清理当前会话的本轮注入参考。"""
-
-        state = self._states.get(str(session_id or "").strip())
-        if state is None:
-            return
-        state.cached_reference = ""
-        state.cache_expires_at = 0.0
-
-    @staticmethod
-    def _can_trigger(
-        *,
-        state: HeuristicMemoryRecallState,
-        total_message_count: int,
-        now: float,
-        min_interval_seconds: int,
-        min_new_messages: int,
-        focus_changed: bool = False,
-    ) -> bool:
-        if state.last_message_count <= 0:
-            return True
-        elapsed = now - state.last_recall_at
-        if focus_changed and elapsed >= min(30, max(0, min_interval_seconds)):
-            return True
-        if min_interval_seconds > 0 and elapsed < min_interval_seconds:
-            return False
-        return total_message_count - state.last_message_count >= min_new_messages
+        sections = [section for section in (long_term_section, self_history_section) if section.strip()]
+        return f"{HEURISTIC_MEMORY_REFERENCE_MARKER}\n" + "\n\n".join(sections) if sections else ""
 
     @staticmethod
     def _collect_focus_messages(
@@ -326,41 +171,37 @@ class HeuristicMemoryInjector:
     ) -> list[SessionMessage]:
         items: list[SessionMessage] = []
         seen_ids: set[str] = set()
-        for msg in [*(source_messages or []), anchor_message]:
-            if msg is None:
+        for message in [*(source_messages or []), anchor_message]:
+            if message is None:
                 continue
-            mid = str(getattr(msg, "message_id", "") or "")
-            if mid and mid in seen_ids:
+            message_id = str(getattr(message, "message_id", "") or "")
+            if message_id and message_id in seen_ids:
                 continue
-            if mid:
-                seen_ids.add(mid)
-            items.append(msg)
+            if message_id:
+                seen_ids.add(message_id)
+            items.append(message)
         if items:
             return items[-3:]
         human_recent = [
-            msg
-            for msg in recent_messages
-            if not is_bot_self(str(getattr(msg, "platform", "") or ""), str(getattr(msg.message_info.user_info, "user_id", "") or ""))
+            message
+            for message in recent_messages
+            if not is_bot_self(str(getattr(message, "platform", "") or ""), str(message.message_info.user_info.user_id or ""))
         ]
         return human_recent[-2:]
 
-    @classmethod
-    def _build_focus_query(cls, focus_messages: Sequence[SessionMessage]) -> str:
+    @staticmethod
+    def _build_focus_query(focus_messages: Sequence[SessionMessage]) -> str:
         parts: list[str] = []
-        for msg in focus_messages[-3:]:
-            cleaned = _clean_history_text(getattr(msg, "processed_plain_text", ""))
+        for message in focus_messages[-3:]:
+            cleaned = _clean_history_text(getattr(message, "processed_plain_text", ""))
             if cleaned and cleaned not in parts:
                 parts.append(cleaned)
         return " ".join(parts).strip()
 
     @classmethod
     def _resolve_window_start_time(cls, recent_messages: Sequence[SessionMessage]) -> float:
-        earliest = 0.0
-        for msg in recent_messages:
-            ts = cls._extract_timestamp(msg)
-            if ts > 0 and (earliest <= 0 or ts < earliest):
-                earliest = ts
-        return earliest
+        timestamps = [cls._extract_timestamp(message) for message in recent_messages]
+        return min((timestamp for timestamp in timestamps if timestamp > 0), default=0.0)
 
     @staticmethod
     def _extract_timestamp(message: SessionMessage) -> float:
@@ -370,320 +211,6 @@ class HeuristicMemoryInjector:
         if isinstance(raw_time, datetime):
             return raw_time.timestamp()
         return 0.0
-
-    async def _build_chat_impression(self, context: HeuristicMemoryContext) -> str:
-        prompt = load_prompt(
-            "heuristic_memory_impression",
-            chat_identity=self._format_chat_identity(context.session),
-            message_window=self._format_message_window(context.recent_messages, context.focus_messages),
-        )
-        result = await self._impression_client.generate_response(prompt)
-        return str(result.response or "").strip()
-
-    async def _search_related_memory(
-        self,
-        impression: str,
-        context: HeuristicMemoryContext,
-    ) -> list[MemoryHit]:
-        config = global_config.a_memorix.integration
-        limit = config.heuristic_memory_recall_limit
-        search_limit = min(20, limit * 4)
-        cross_chat_enabled = config.heuristic_memory_cross_chat_enabled
-        chat_id = "" if cross_chat_enabled else context.session.session_id
-        user_id = str(context.session.user_id or "")
-        group_id = str(context.session.group_id or "")
-
-        focus_query = context.focus_query.strip()
-        if focus_query and focus_query != impression.strip():
-            primary_res, focus_res = await asyncio.gather(
-                memory_service.search(
-                    impression,
-                    limit=search_limit,
-                    mode="search",
-                    chat_id=chat_id,
-                    person_id="",
-                    respect_filter=not cross_chat_enabled,
-                    user_id=user_id,
-                    group_id=group_id,
-                ),
-                memory_service.search(
-                    focus_query,
-                    limit=search_limit,
-                    mode="search",
-                    chat_id=chat_id,
-                    person_id="",
-                    respect_filter=not cross_chat_enabled,
-                    user_id=user_id,
-                    group_id=group_id,
-                ),
-            )
-            raw_hits = self._merge_raw_hits(
-                primary_res.hits if (primary_res.success and not primary_res.filtered) else [],
-                focus_res.hits if (focus_res.success and not focus_res.filtered) else [],
-            )
-        else:
-            result = await memory_service.search(
-                impression,
-                limit=search_limit,
-                mode="search",
-                chat_id=chat_id,
-                person_id="",
-                respect_filter=not cross_chat_enabled,
-                user_id=user_id,
-                group_id=group_id,
-            )
-            raw_hits = result.hits if (result.success and not result.filtered) else []
-
-        if not raw_hits:
-            return []
-
-        resolved_sources = await self._resolve_hit_sources_by_hash(raw_hits)
-        filtered: list[MemoryHit] = []
-        seen_hashes: set[str] = set()
-        for hit in raw_hits:
-            resolved_source = resolved_sources.get(hit.hash_value, "")
-            if not self._is_hit_allowed(hit, context, resolved_source=resolved_source):
-                continue
-            dedup_key = hit.hash_value or hit.content
-            if dedup_key in seen_hashes:
-                continue
-            seen_hashes.add(dedup_key)
-            filtered.append(hit)
-            if len(filtered) >= limit:
-                break
-        return filtered
-
-    @staticmethod
-    def _merge_raw_hits(
-        primary_hits: Sequence[MemoryHit],
-        focus_hits: Sequence[MemoryHit],
-    ) -> list[MemoryHit]:
-        by_key: dict[str, MemoryHit] = {}
-        for item in primary_hits:
-            key = item.hash_value or item.content.strip()
-            if key:
-                by_key[key] = item
-        for item in focus_hits:
-            key = item.hash_value or item.content.strip()
-            if not key:
-                continue
-            boosted = MemoryHit(
-                content=item.content,
-                score=float(item.score or 0.0) + 0.08,
-                hit_type=item.hit_type,
-                source=item.source,
-                hash_value=item.hash_value,
-                metadata=item.metadata,
-                episode_id=item.episode_id,
-                title=item.title,
-            )
-            existing = by_key.get(key)
-            if existing is None or boosted.score > existing.score:
-                by_key[key] = boosted
-        return sorted(by_key.values(), key=lambda x: float(x.score or 0.0), reverse=True)
-
-    async def _resolve_hit_sources_by_hash(self, hits: Sequence[MemoryHit]) -> dict[str, str]:
-        paragraph_hashes = [hit.hash_value for hit in hits if hit.hash_value and not self._hit_has_scope_hint(hit)]
-        if not paragraph_hashes:
-            return {}
-
-        try:
-            payload = await memory_service.delete_admin(
-                action="preview",
-                mode="paragraph",
-                selector={"hashes": paragraph_hashes},
-                timeout_ms=10000,
-            )
-        except Exception as exc:
-            logger.debug(f"启发式记忆命中来源解析失败，已按未知来源处理: {exc}")
-            return {}
-        if not isinstance(payload, dict) or not bool(payload.get("success", False)):
-            return {}
-
-        sources: dict[str, str] = {}
-        for item in payload.get("items", []) or []:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("item_type", "") or "").strip() != "paragraph":
-                continue
-            paragraph_hash = str(item.get("item_hash", "") or "").strip()
-            source = str(item.get("source", "") or "").strip()
-            if paragraph_hash and source:
-                sources[paragraph_hash] = source
-        return sources
-
-    @staticmethod
-    def _hit_has_scope_hint(hit: MemoryHit) -> bool:
-        metadata = hit.metadata if isinstance(hit.metadata, dict) else {}
-        if any(metadata.get(key) for key in ("source", "chat_id", "person_id", "person_ids")):
-            return True
-        source = str(hit.source or "").strip()
-        return source.startswith(_SOURCE_CHAT_SUMMARY_PREFIX) or source.startswith(_SOURCE_PERSON_FACT_PREFIX)
-
-    def _is_hit_allowed(
-        self,
-        hit: MemoryHit,
-        context: HeuristicMemoryContext,
-        *,
-        resolved_source: str = "",
-    ) -> bool:
-        metadata = hit.metadata if isinstance(hit.metadata, dict) else {}
-        source = str(metadata.get("source") or resolved_source or hit.source or "").strip()
-        source_type = str(metadata.get("source_type") or "").strip()
-        chat_id = str(metadata.get("chat_id") or "").strip()
-        person_id = str(metadata.get("person_id") or "").strip()
-        if not person_id:
-            person_ids = metadata.get("person_ids")
-            if isinstance(person_ids, list):
-                person_id = next((str(item).strip() for item in person_ids if str(item).strip()), "")
-        if not person_id and source.startswith(_SOURCE_PERSON_FACT_PREFIX):
-            person_id = source[len(_SOURCE_PERSON_FACT_PREFIX) :].strip()
-
-        if hit.hit_type == "episode":
-            episode_source = str(metadata.get("source") or "").strip()
-            return episode_source == f"{_SOURCE_CHAT_SUMMARY_PREFIX}{context.session.session_id}"
-
-        if source_type == "person_fact" or source.startswith(_SOURCE_PERSON_FACT_PREFIX):
-            return bool(person_id and person_id in context.active_person_ids)
-
-        if source_type == "chat_summary" or source.startswith(_SOURCE_CHAT_SUMMARY_PREFIX):
-            source_session_id = self._resolve_source_session_id(source=source, chat_id=chat_id)
-            return self._is_chat_memory_allowed(source_session_id, context.session)
-
-        if chat_id:
-            return self._is_chat_memory_allowed(chat_id, context.session)
-        return False
-
-    @staticmethod
-    def _resolve_source_session_id(*, source: str, chat_id: str) -> str:
-        if chat_id:
-            return chat_id
-        if source.startswith(_SOURCE_CHAT_SUMMARY_PREFIX):
-            return source[len(_SOURCE_CHAT_SUMMARY_PREFIX) :].strip()
-        return ""
-
-    def _is_chat_memory_allowed(self, source_session_id: str, current_session: BotChatSession) -> bool:
-        clean_source_session_id = str(source_session_id or "").strip()
-        if not clean_source_session_id:
-            return False
-        if clean_source_session_id == current_session.session_id:
-            return True
-
-        config = global_config.a_memorix.integration
-        if not config.heuristic_memory_cross_chat_enabled:
-            return False
-
-        source_session = chat_manager.get_existing_session_by_session_id(clean_source_session_id)
-        if source_session is None:
-            return False
-
-        if source_session.is_group_session and not current_session.is_group_session:
-            return config.heuristic_memory_group_to_private_enabled
-        if not source_session.is_group_session and current_session.is_group_session:
-            return config.heuristic_memory_private_to_group_enabled
-        return True
-
-    @staticmethod
-    def _collect_active_person_ids(messages: Sequence[SessionMessage]) -> set[str]:
-        person_ids: set[str] = set()
-        for message in messages:
-            platform = str(getattr(message, "platform", "") or "").strip()
-            user_id = str(getattr(message.message_info.user_info, "user_id", "") or "").strip()
-            if platform and user_id:
-                person_ids.add(get_person_id(platform, user_id))
-
-            raw_message = getattr(message, "raw_message", None)
-            for component in getattr(raw_message, "components", []) or []:
-                if isinstance(component, AtComponent):
-                    target_user_id = str(component.target_user_id or "").strip()
-                    if platform and target_user_id:
-                        person_ids.add(get_person_id(platform, target_user_id))
-                elif isinstance(component, ReplyComponent):
-                    target_user_id = str(component.target_message_sender_id or "").strip()
-                    if platform and target_user_id:
-                        person_ids.add(get_person_id(platform, target_user_id))
-        return person_ids
-
-    @staticmethod
-    def _format_chat_identity(session: BotChatSession) -> str:
-        chat_type = "group" if session.is_group_session else "private"
-        display_name = chat_manager.get_session_name(session.session_id) or session.session_id
-        parts = [
-            f"chat_type: {chat_type}",
-            f"display_name: {display_name}",
-            f"platform: {session.platform}",
-        ]
-        if session.group_id:
-            parts.append(f"group_id: {session.group_id}")
-        if session.user_id:
-            parts.append(f"user_id: {session.user_id}")
-        return "\n".join(parts)
-
-    @classmethod
-    def _format_message_window(
-        cls,
-        messages: Sequence[SessionMessage],
-        focus_messages: Sequence[SessionMessage] = (),
-    ) -> str:
-        lines: list[str] = []
-        for message in messages:
-            sender = cls._message_sender_name(message)
-            text = str(getattr(message, "processed_plain_text", "") or "").strip()
-            if not text:
-                continue
-            text = text.replace("\r", " ").replace("\n", " ")
-            if len(text) > 220:
-                text = text[:220].rstrip() + "..."
-            lines.append(f"- {sender}: {text}")
-        window_str = "\n".join(lines) if lines else "no text messages available"
-        focus_lines: list[str] = []
-        for msg in focus_messages[-3:]:
-            sender = cls._message_sender_name(msg)
-            cleaned = _clean_history_text(getattr(msg, "processed_plain_text", ""))
-            if cleaned:
-                focus_lines.append(f"- {sender}: {cleaned}")
-        if focus_lines:
-            window_str += "\n\n【当前触发焦点（以此为核心生成检索印象）】\n" + "\n".join(focus_lines)
-        return window_str
-
-    @staticmethod
-    def _message_sender_name(message: SessionMessage) -> str:
-        user_info = message.message_info.user_info
-        return str(
-            getattr(user_info, "user_cardname", "")
-            or getattr(user_info, "user_nickname", "")
-            or getattr(user_info, "user_id", "")
-            or "unknown_user"
-        ).strip()
-
-    @staticmethod
-    def _format_long_term_section(hits: Sequence[MemoryHit], *, max_chars: int) -> str:
-        if not hits:
-            return ""
-        lines = [
-            "【关联长期记忆-内部参考（仅作背景记忆，请勿原样复述）】",
-        ]
-        for index, hit in enumerate(hits, start=1):
-            content = str(hit.content or "").strip().replace("\r", " ").replace("\n", " ")
-            if not content:
-                continue
-            if len(content) > 180:
-                content = content[:180].rstrip() + "..."
-            lines.append(f"{index}. {content}")
-
-        if len(lines) <= 1:
-            return ""
-        section = "\n".join(lines).strip()
-        if len(section) <= max_chars:
-            return section
-        return section[:max_chars].rstrip() + "..."
-
-    @classmethod
-    def _format_reference(cls, hits: Sequence[MemoryHit], *, max_chars: int) -> str:
-        section = cls._format_long_term_section(hits, max_chars=max_chars)
-        if not section:
-            return ""
-        return f"{HEURISTIC_MEMORY_REFERENCE_MARKER}\n{section}"
 
     def _build_self_reply_history_section(self, context: HeuristicMemoryContext) -> str:
         now = time()

@@ -94,8 +94,8 @@ class TurnDecision(BaseModel):
 
     @model_validator(mode="after")
     def validate_reply(self) -> TurnDecision:
-        if self.action == "reply" and not (self.message_id.strip() and self.reply_reference.strip()):
-            raise ValueError("reply requires message_id and reply_reference")
+        if self.action == "reply" and not self.message_id.strip():
+            raise ValueError("reply requires message_id")
         return self
 
 
@@ -539,12 +539,30 @@ class PluginTurnDecision:
             return should_stop
         await _record_turn_decision_event(runtime, decision, len(messages), elapsed_ms)
         if decision.action == "planner":
+            planner_target = None
+            if not messages:
+                if decision.message_id:
+                    find_source = getattr(runtime, "find_source_message_by_id", None)
+                    if callable(find_source):
+                        planner_target = find_source(decision.message_id)
+                elif runtime.message_cache:
+                    planner_target = runtime.message_cache[-1]
+                if planner_target is None:
+                    logger.warning(
+                        f"{runtime.log_prefix} 插件巡检转交 Planner 的目标消息不存在: {decision.message_id}"
+                    )
+                    runtime._mark_message_turn_unscheduled()
+                    runtime._update_stage_status("空闲", "巡检判定：目标消息失效")
+                    return True
             set_hint = getattr(runtime, "_set_pending_planner_decision_hint", None)
             if callable(set_hint):
                 set_hint(_build_planner_decision_hint(decision))
             set_reply_ref = getattr(runtime, "_set_pending_planner_reply_reference", None)
             if callable(set_reply_ref):
                 set_reply_ref(decision.reply_reference)
+            set_target = getattr(runtime, "_set_pending_planner_target_message", None)
+            if callable(set_target):
+                set_target(planner_target)
             await complete_decision(runtime, decision, sent=False)
             return False
         if decision.action == "wait":
@@ -611,10 +629,6 @@ async def apply_decision(
                     CycleDetail(cycle_id=runtime._cycle_counter), enable_compaction=False,
                 )
             runtime._update_stage_status("空闲", "回复判定：静默已读" if collected else "巡检判定：保持沉默")
-        if not sent and collected:
-            from src.services.memory_flow_service import memory_automation_service
-
-            await memory_automation_service.chat_summary_writeback.enqueue(collected[-1])
         if notify_plugin:
             await complete_decision(runtime, decision, sent=sent)
     finally:
@@ -696,8 +710,9 @@ def _build_planner_decision_hint(decision: TurnDecision) -> str:
         lines.append(f"- 回复方向与网感参考: {reference}")
     lines.append(
         "- 执行要求: 请按需调用工具（如 web_search、web_fetch、query_chat_history、query_memory、"
-        "query_person_profile 或可用 MCP 工具）补齐事实与前因后果。若核查后判断不适合发言可直接调用 stop()；"
-        "若决定发言，调用 reply() 时系统会自动保留上述前置语气方向并将你查到的工具结果转交回复器，"
+        "query_person_profile 或可用 MCP 工具）补齐事实与前因后果；拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
+        "不要在已有有效结果时反复换词重搜（仅在前次结果为空、明显跑偏或缺少关键细节时才追加检索）。"
+        "若核查后判断不适合发言可直接调用 stop()；若决定发言，调用 reply() 时系统会自动保留上述前置语气方向并将你查到的工具结果转交回复器，"
         "reply_reference 仅可补充简短客观事实或留空，禁止代写回复话术或内容指导。"
     )
     return "\n".join(lines)

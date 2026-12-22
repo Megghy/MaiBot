@@ -1,9 +1,8 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
+from typing import Optional, Union
 
 from sqlmodel import col, select
 
-import hashlib
 import json
 import time
 
@@ -13,7 +12,6 @@ from src.common.database.database import get_db_session
 from src.common.database.database_model import PersonInfo
 from src.common.logger import get_logger
 from src.config.config import global_config
-from src.services.memory_service import memory_service
 
 
 logger = get_logger("person_info")
@@ -507,96 +505,3 @@ class Person:
             logger.error(f"同步用户 {self.person_id} 信息到数据库时出错: {e}")
 
 
-async def store_person_memory_from_answer(
-    person_name: str,
-    memory_content: str,
-    chat_id: str,
-    *,
-    person_id: str = "",
-    evidence_source: str = "user_supported",
-    evidence_message_ids: Optional[List[str]] = None,
-    fact_claim: Optional[Dict[str, Any]] = None,
-) -> None:
-    """将人物事实写入长期记忆系统。
-
-    Args:
-        person_name: 人物名称
-        memory_content: 记忆内容
-        chat_id: 聊天ID
-    """
-    clean_content = str(memory_content or "").strip()
-    if not clean_content:
-        logger.debug("人物事实写回跳过：memory_content 为空")
-        return
-
-    clean_chat_id = str(chat_id or "").strip()
-    if not clean_chat_id:
-        logger.warning("人物事实写回失败：chat_id 为空")
-        return
-
-    clean_person_name = str(person_name or "").strip()
-    clean_person_id = person_id.strip()
-    try:
-        # 从 chat_id 获取 session
-        session = _chat_manager.get_session_by_session_id(clean_chat_id)
-        if not session:
-            logger.warning(f"无法获取session for chat_id: {clean_chat_id}")
-            return
-
-        session_platform = str(getattr(session, "platform", "") or "").strip()
-        session_user_id = str(getattr(session, "user_id", "") or "").strip()
-        session_group_id = str(getattr(session, "group_id", "") or "").strip()
-
-        person_id = clean_person_id or resolve_person_id_for_memory(
-            person_name=clean_person_name,
-            platform=session_platform,
-            user_id=session_user_id,
-        )
-        if not person_id:
-            logger.warning(f"无法确定person_id for person_name: {clean_person_name}, chat_id: {clean_chat_id}")
-            return
-
-        person = Person(person_id=person_id)
-        if not person.is_known:
-            logger.warning(f"用户 {clean_person_name or person_id} (person_id: {person_id}) 尚未认识，跳过写回")
-            return
-
-        participant_name = str(person.person_name or person.nickname or clean_person_name or "").strip()
-
-        payload_fingerprint = hashlib.md5(f"{person_id}|{clean_chat_id}|{clean_content}".encode()).hexdigest()
-        external_id = f"person_fact:{person_id}:{payload_fingerprint}"
-
-        result = await memory_service.ingest_text(
-            external_id=external_id,
-            source_type="person_fact",
-            text=clean_content,
-            chat_id=clean_chat_id,
-            person_ids=[person_id],
-            participants=[participant_name] if participant_name else [],
-            tags=["person_fact"],
-            metadata={
-                "platform": session_platform,
-                "person_id": person_id,
-                "person_name": participant_name,
-                "writeback_source": "memory_flow_service",
-                "evidence_source": str(evidence_source or "user_supported"),
-                "evidence_message_ids": evidence_message_ids or [],
-                **({"fact_claim": fact_claim} if fact_claim is not None else {}),
-            },
-            respect_filter=True,
-            user_id=session_user_id,
-            group_id=session_group_id,
-        )
-
-        if getattr(result, "success", False):
-            logger.info(
-                f"成功写回人物事实到长期记忆: person={participant_name} person_id={person_id} chat_id={clean_chat_id}"
-            )
-        else:
-            logger.warning(
-                f"人物事实写回长期记忆失败: person={participant_name} person_id={person_id} "
-                f"chat_id={clean_chat_id} detail={getattr(result, 'detail', '')}"
-            )
-
-    except Exception as e:
-        logger.error(f"存储人物记忆失败: {e}")

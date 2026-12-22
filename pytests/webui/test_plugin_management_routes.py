@@ -84,7 +84,7 @@ def client(tmp_path, monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-def test_installed_plugins_only_scan_plugins_dir_and_exclude_a_memorix(client: TestClient):
+def test_installed_plugins_only_scan_plugins_dir(client: TestClient):
     response = client.get("/api/webui/plugins/installed")
 
     assert response.status_code == 200
@@ -93,7 +93,6 @@ def test_installed_plugins_only_scan_plugins_dir_and_exclude_a_memorix(client: T
 
     ids = [plugin["id"] for plugin in payload["plugins"]]
     assert ids == ["test.demo"]
-    assert "a-dawn.a-memorix" not in ids
     assert all("/src/plugins/built_in/" not in plugin["path"] for plugin in payload["plugins"])
 
 

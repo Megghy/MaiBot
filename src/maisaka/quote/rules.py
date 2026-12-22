@@ -19,13 +19,15 @@ def quote_probability(
     frequency: QuoteFrequency,
     target_distance: int,
 ) -> float:
-    """八类基础概率乘以频率档位和目标距离系数。"""
+    """八类基础概率乘以频率档位和目标距离系数；群聊中间间隔至少 2 条消息时强制引用。"""
     if target_distance < 0:
         raise ValueError("引用目标距离不能为负数")
     if frequency == "never":
         return 0.0
     if frequency not in ("occasionally", "often"):
         raise ValueError(f"未知的群聊引用频率：{frequency}")
+    if target_distance >= 2:
+        return 1.0
     if text_length == 0:
         if previous_sender_self:
             probability = 0.005913471588878362 if previous_seconds <= 3 else 0.013812173277286514
@@ -36,14 +38,7 @@ def quote_probability(
         probability = 0.011765162067321502 if previous_seconds <= 3 else 0.07760369512696548
     else:
         probability = 0.20934408508581265 if text_length <= 50 else 0.08614950202149084
-    if target_distance == 0:
-        distance_multiplier = 0.5
-    elif target_distance <= 2:
-        distance_multiplier = 1.0
-    elif target_distance <= 5:
-        distance_multiplier = 1.1
-    else:
-        distance_multiplier = 1.5
+    distance_multiplier = 0.5 if target_distance == 0 else 1.0
     return min(1.0, probability * (2 if frequency == "often" else 1) * distance_multiplier)
 
 

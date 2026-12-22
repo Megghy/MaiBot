@@ -307,3 +307,193 @@ async def test_chat_loop_keeps_reasoning_separate_from_content(monkeypatch) -> N
     assert isinstance(generation_attempts, tuple)
     assert generation_attempts[0].attempt_id == "planner-attempt-1"
     assert not hasattr(generation_attempts[0], "wire_response")
+
+
+@pytest.mark.asyncio
+async def test_planner_decision_hint_persists_until_reply_succeeds(monkeypatch) -> None:
+    """前置判定提示应在多轮工具查证期间持续保留，并在 reply 成功后释放。"""
+
+    import asyncio
+
+    from src.maisaka.reasoning_engine import CycleEnd, TurnStartContext
+
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    queue.put_nowait("message")
+
+    runtime = SimpleNamespace(
+        _running=True,
+        _internal_turn_queue=queue,
+        _max_internal_rounds=5,
+        _agent_state="idle",
+        _STATE_RUNNING="running",
+        _STATE_WAIT="wait",
+        log_prefix="[test]",
+        _chat_loop_service=SimpleNamespace(passive_replyer_override=None),
+        _consume_pending_planner_decision_hint=lambda: "【前置回复判定转交 Planner】请先核查后回复",
+        _consume_pending_planner_reply_reference=lambda: "",
+        _consume_forced_turn_reason=lambda: "",
+        _start_planner_continuation=lambda: None,
+        _enter_stop_state=lambda: None,
+        _update_stage_status=lambda *args, **kwargs: None,
+    )
+    engine = MaisakaReasoningEngine(runtime)  # type: ignore[arg-type]
+
+    injected_per_round: list[list[str] | None] = []
+    round_actions = [
+        ([{"tool_name": "tool_search", "success": True}], False),
+        ([{"tool_name": "web_search", "success": True}], False),
+        ([{"tool_name": "reply", "success": False}], False),
+        ([{"tool_name": "reply", "success": True}], False),
+        ([{"tool_name": "stop", "success": True}], True),
+    ]
+
+    async def fake_prepare(_trigger: str) -> TurnStartContext:
+        return TurnStartContext(
+            cached_messages=[SimpleNamespace(message_id="m1")],  # type: ignore[list-item]
+            trigger_message=SimpleNamespace(message_id="m1"),  # type: ignore[arg-type]
+            timeout_triggered=False,
+            proactive_triggered=False,
+            silent_reply_frequency=False,
+            logical_turn_id="turn-1",
+        )
+
+    async def fake_ingest_pending() -> list[object]:
+        return []
+
+    async def fake_start_round(round_index: int) -> tuple[SimpleNamespace, str]:
+        return SimpleNamespace(time_records={}), f"{round_index + 1}/5"
+
+    async def fake_noop(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+
+    async def fake_run_planner_request(**kwargs: object) -> None:
+        injected_per_round.append(kwargs["extra_injected_messages"])  # type: ignore[arg-type]
+        state = kwargs["state"]
+        state.response = _build_chat_response("", "")  # type: ignore[attr-defined]
+
+    async def fake_handle_actions(**kwargs: object) -> bool:
+        state = kwargs["state"]
+        monitor_results, should_break = round_actions[len(injected_per_round) - 1]
+        state.tool_monitor_results = monitor_results  # type: ignore[attr-defined]
+        if should_break:
+            runtime._running = False
+        return should_break
+
+    async def fake_finalize(**kwargs: object) -> CycleEnd:
+        del kwargs
+        return CycleEnd("continue", "ok")
+
+    monkeypatch.setattr(engine, "_prepare_turn_start_context", fake_prepare)
+    monkeypatch.setattr(engine, "_ingest_pending_messages", fake_ingest_pending)
+    monkeypatch.setattr(engine, "_start_cycle_round", fake_start_round)
+    monkeypatch.setattr(engine, "_refresh_visual_placeholders_for_cycle", fake_noop)
+    monkeypatch.setattr(engine, "_post_process_chat_history_after_cycle", fake_noop)
+    monkeypatch.setattr(engine, "_run_planner_request", fake_run_planner_request)
+    monkeypatch.setattr(engine, "_handle_planner_response_actions", fake_handle_actions)
+    monkeypatch.setattr(engine, "_finalize_cycle", fake_finalize)
+
+    await engine.run_loop()
+
+    hint = ["【前置回复判定转交 Planner】请先核查后回复"]
+    assert injected_per_round == [hint, hint, hint, hint, None]
+
+
+@pytest.mark.asyncio
+async def test_planner_decision_hint_clears_on_new_messages_and_interrupt(monkeypatch) -> None:
+    """工具轮次间有新消息注入或请求被打断重试时，应清空旧前置判定提示避免泄漏。"""
+
+    import asyncio
+
+    from src.llm_models.exceptions import ReqAbortException
+    from src.maisaka.reasoning_engine import CycleEnd, PlannerInterruptResult, TurnStartContext
+
+    async def run_scenario(mode: str) -> list[list[str] | None]:
+        queue: asyncio.Queue[str] = asyncio.Queue()
+        queue.put_nowait("message")
+        runtime = SimpleNamespace(
+            _running=True,
+            _internal_turn_queue=queue,
+            _max_internal_rounds=3,
+            _agent_state="idle",
+            _STATE_RUNNING="running",
+            _STATE_WAIT="wait",
+            log_prefix="[test]",
+            _chat_loop_service=SimpleNamespace(passive_replyer_override=None),
+            _consume_pending_planner_decision_hint=lambda: "【前置回复判定转交 Planner】旧批次提示",
+            _consume_pending_planner_reply_reference=lambda: "",
+            _consume_forced_turn_reason=lambda: "",
+            _start_planner_continuation=lambda: None,
+            _enter_stop_state=lambda: None,
+            _update_stage_status=lambda *args, **kwargs: None,
+        )
+        engine = MaisakaReasoningEngine(runtime)  # type: ignore[arg-type]
+        injected_per_round: list[list[str] | None] = []
+        call_count = 0
+
+        async def fake_prepare(_trigger: str) -> TurnStartContext:
+            return TurnStartContext(
+                cached_messages=[SimpleNamespace(message_id="m1")],  # type: ignore[list-item]
+                trigger_message=SimpleNamespace(message_id="m1"),  # type: ignore[arg-type]
+                timeout_triggered=False,
+                proactive_triggered=False,
+                silent_reply_frequency=False,
+                logical_turn_id="turn-1",
+            )
+
+        async def fake_ingest_pending() -> list[object]:
+            if mode == "pending_message":
+                return [SimpleNamespace(message_id="m2")]
+            return []
+
+        async def fake_start_round(round_index: int) -> tuple[SimpleNamespace, str]:
+            return SimpleNamespace(time_records={}), f"{round_index + 1}/3"
+
+        async def fake_noop(*args: object, **kwargs: object) -> None:
+            del args, kwargs
+
+        async def fake_run_planner_request(**kwargs: object) -> None:
+            nonlocal call_count
+            call_count += 1
+            injected_per_round.append(kwargs["extra_injected_messages"])  # type: ignore[arg-type]
+            if mode == "interrupt" and call_count == 1:
+                raise ReqAbortException("interrupted")
+            state = kwargs["state"]
+            state.response = _build_chat_response("", "")  # type: ignore[attr-defined]
+
+        async def fake_handle_interrupt(**kwargs: object) -> PlannerInterruptResult:
+            del kwargs
+            return PlannerInterruptResult(
+                response=_build_chat_response("", ""),
+                extra_lines=[],
+                retry_messages=[SimpleNamespace(message_id="m2")],  # type: ignore[list-item]
+            )
+
+        async def fake_handle_actions(**kwargs: object) -> bool:
+            state = kwargs["state"]
+            if mode == "pending_message" and len(injected_per_round) == 1:
+                state.tool_monitor_results = [{"tool_name": "web_search", "success": True}]  # type: ignore[attr-defined]
+                return False
+            state.tool_monitor_results = [{"tool_name": "stop", "success": True}]  # type: ignore[attr-defined]
+            runtime._running = False
+            return True
+
+        async def fake_finalize(**kwargs: object) -> CycleEnd:
+            del kwargs
+            return CycleEnd("continue", "ok")
+
+        monkeypatch.setattr(engine, "_prepare_turn_start_context", fake_prepare)
+        monkeypatch.setattr(engine, "_ingest_pending_messages", fake_ingest_pending)
+        monkeypatch.setattr(engine, "_start_cycle_round", fake_start_round)
+        monkeypatch.setattr(engine, "_refresh_visual_placeholders_for_cycle", fake_noop)
+        monkeypatch.setattr(engine, "_post_process_chat_history_after_cycle", fake_noop)
+        monkeypatch.setattr(engine, "_run_planner_request", fake_run_planner_request)
+        monkeypatch.setattr(engine, "_handle_planner_interrupt", fake_handle_interrupt)
+        monkeypatch.setattr(engine, "_handle_planner_response_actions", fake_handle_actions)
+        monkeypatch.setattr(engine, "_finalize_cycle", fake_finalize)
+
+        await engine.run_loop()
+        return injected_per_round
+
+    hint = ["【前置回复判定转交 Planner】旧批次提示"]
+    assert await run_scenario("pending_message") == [hint, None]
+    assert await run_scenario("interrupt") == [hint, None]

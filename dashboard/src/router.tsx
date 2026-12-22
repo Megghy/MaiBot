@@ -164,25 +164,11 @@ const jargonManagementRoute = createRoute({
   },
 })
 
-// 资源管理路由 - 知识库图谱可视化
-
-const knowledgeGraphRoute = createRoute({
+// 资源管理路由 - 群聊记忆（ChatMagicContext）
+const chatMemoryRoute = createRoute({
   getParentRoute: () => protectedRoute,
-  path: '/resource/knowledge-graph',
-  component: lazyRouteComponent(
-    () => import('./routes/resource/knowledge-graph/index.tsx'),
-    'KnowledgeGraphPage'
-  ),
-})
-
-// 资源管理路由 - 麦麦知识库管理
-const knowledgeBaseRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/resource/knowledge-base',
-  component: lazyRouteComponent(
-    () => import('./routes/resource/knowledge-base'),
-    'KnowledgeBasePage'
-  ),
+  path: '/resource/chat-memory',
+  component: lazyRouteComponent(() => import('./routes/resource/chat-memory'), 'ChatMemoryPage'),
 })
 
 // 日志查看器路由
@@ -424,8 +410,7 @@ const routeTree = rootRoute.addChildren([
     expressionManagementRoute,
     jargonManagementRoute,
     personManagementRoute,
-    knowledgeGraphRoute,
-    knowledgeBaseRoute,
+    chatMemoryRoute,
     pluginsRoute,
     modelPresetsRoute,
     pluginConfigRoute,

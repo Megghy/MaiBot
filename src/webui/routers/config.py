@@ -30,7 +30,6 @@ from src.config.model_configs import (
     ModelTaskConfig,
 )
 from src.config.official_configs import (
-    AMemorixConfig,
     BotConfig,
     ChatConfig,
     ChineseTypoConfig,
@@ -1315,7 +1314,6 @@ def get_config_section_schema(section_name: str):
     - mcp: MCPConfig
     - plugin: PluginConfig
     - plugin_runtime: PluginRuntimeConfig
-    - a_memorix: AMemorixConfig
     - debug: DebugConfig
     - voice: VoiceConfig
     - model_task_config: ModelTaskConfig
@@ -1342,7 +1340,6 @@ def get_config_section_schema(section_name: str):
         "mcp": MCPConfig,
         "plugin": PluginConfig,
         "plugin_runtime": PluginRuntimeConfig,
-        "a_memorix": AMemorixConfig,
         "debug": DebugConfig,
         "voice": VoiceConfig,
         "model_task_config": ModelTaskConfig,

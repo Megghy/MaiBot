@@ -67,7 +67,7 @@ const privateChat = makeChat(2, {
   group_name: null,
 })
 
-/** Bot 配置：表达组含一个在册目标与一个找不到聊天流的目标；记忆开启全局共享。 */
+/** Bot 配置：表达组含一个在册目标与一个找不到聊天流的目标。 */
 function makeBotConfig(): Record<string, unknown> {
   return {
     expression: {
@@ -82,7 +82,6 @@ function makeBotConfig(): Record<string, unknown> {
       ],
     },
     jargon: { jargon_groups: [] },
-    a_memorix: { global_memory_sharing_enabled: true, shared_memory_groups: [] },
   }
 }
 
@@ -212,20 +211,6 @@ describe('ChatManagementPage 共享组管理', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
-  it('记忆共享组在开启全局共享时禁止编辑', async () => {
-    const user = userEvent.setup()
-    await renderGroupsView()
-    await screen.findByText('共享组 1')
-
-    await user.click(screen.getByRole('button', { name: '记忆' }))
-    expect(
-      await screen.findByText('全局共享记忆已开启，记忆共享组暂不参与普通记忆检索范围控制。')
-    ).toBeInTheDocument()
-    expect(screen.getByText('暂无记忆共享组。')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '新建共享组' })).toBeDisabled()
-    expect(configApi.updateBotConfigSection).not.toHaveBeenCalled()
-  })
-
   it('URL kind=jargon 时初始进入黑话共享组视图', async () => {
     await renderGroupsView('?kind=jargon')
 
@@ -287,7 +272,7 @@ describe('ChatManagementPage 共享组批量与边界', () => {
     )
   })
 
-  it('取消添加、空组、黑话新建、记忆可编辑与保存失败', async () => {
+  it('取消添加、空组、黑话新建与保存失败', async () => {
     const user = userEvent.setup()
     vi.mocked(configApi.getBotConfig).mockResolvedValue({
       expression: {
@@ -304,14 +289,6 @@ describe('ChatManagementPage 共享组批量与边界', () => {
         ],
       },
       jargon: { jargon_groups: 'not-array' },
-      a_memorix: {
-        global_memory_sharing_enabled: false,
-        shared_memory_groups: [
-          {
-            expression_groups: [{ platform: 'telegram', item_id: '20002', rule_type: 'private' }],
-          },
-        ],
-      },
     })
     await renderGroupsView()
     expect(await screen.findByText('空共享组')).toBeInTheDocument()
@@ -331,11 +308,6 @@ describe('ChatManagementPage 共享组批量与边界', () => {
         expect.objectContaining({ jargon_groups: [{ targets: [] }] })
       )
     )
-
-    await user.click(screen.getByRole('button', { name: '记忆' }))
-    expect(await screen.findByText('共享组 1')).toBeInTheDocument()
-    expect(screen.getByText('小明的私聊')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '新建共享组' })).toBeEnabled()
 
     vi.mocked(configApi.updateBotConfigSection).mockRejectedValue(new Error('写配置失败'))
     await user.click(screen.getByRole('button', { name: '新建共享组' }))

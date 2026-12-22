@@ -39,11 +39,11 @@ def _memory_values(batch: DreamBatch, operation: RowData, old: RowData, sources:
             return {}
         joke = content.endswith("[梗]") or any(row["tone_tag"] != "fact" for row in sources)
         if category == "BANTER" and joke:
-            content = content.removesuffix("[梗]").rstrip()[:35] + "[梗]"
-        return dict(category=category, content=content[: 32 if category == "CORE" else 38])
+            content = content.removesuffix("[梗]").rstrip()[:53] + "[梗]"
+        return dict(category=category, content=content[: 48 if category == "CORE" else 56])
     title = clean_text(operation.get("title", old.get("title")))
     if content and title:
-        return dict(title=title[:48], content=content[:48])
+        return dict(title=title[:48], content=content[:64])
     return {}
 
 
@@ -100,6 +100,35 @@ class Dreamer:
             )
         return result
 
+    def _matched_archived_person(
+        self, session_id: str, person_id: str, candidates: list[RowData], active_ids: set[int], limit: int = 3
+    ) -> list[RowData]:
+        query = " ".join(row["content"] for row in candidates if row.get("content"))
+        if not query:
+            return []
+        return self.store.search_archived_fts(
+            session_id,
+            "person_memory",
+            query,
+            limit,
+            person_id=person_id,
+            exclude_ids=tuple(active_ids),
+        )
+
+    def _matched_archived_lore(
+        self, session_id: str, candidates: list[RowData], active_ids: set[int], limit: int = 5
+    ) -> list[RowData]:
+        query = " ".join(f"{row.get('title', '')} {row.get('content', '')}" for row in candidates)
+        if not query.strip():
+            return []
+        return self.store.search_archived_fts(
+            session_id,
+            "group_lore",
+            query,
+            limit,
+            exclude_ids=tuple(active_ids),
+        )
+
     def _snapshot(self, session_id: str) -> tuple[list[tuple], tuple]:
         people: dict[str, list[RowData]] = {}
         for row in self.store.rows(
@@ -112,17 +141,33 @@ class Dreamer:
             "SELECT * FROM person_memories WHERE session_id = ? AND status = 'active' ORDER BY id", (session_id,)
         ):
             existing.setdefault(row["person_id"], []).append(dict(row))
-        lore = self.store.rows(
-            "SELECT * FROM lore_candidates WHERE session_id = ? AND status = 'pending' ORDER BY observed_at, id",
-            (session_id,),
+        lore = list(
+            map(
+                dict,
+                self.store.rows(
+                    "SELECT * FROM lore_candidates WHERE session_id = ? AND status = 'pending' ORDER BY observed_at, id",
+                    (session_id,),
+                ),
+            )
         )
-        group = self.store.rows(
-            "SELECT * FROM group_lore WHERE session_id = ? AND status = 'active' ORDER BY id", (session_id,)
+        group = list(
+            map(
+                dict,
+                self.store.rows(
+                    "SELECT * FROM group_lore WHERE session_id = ? AND status = 'active' ORDER BY id", (session_id,)
+                ),
+            )
         )
-        return [(rows, existing.get(uid, [])) for uid, rows in people.items()], (
-            list(map(dict, lore)),
-            list(map(dict, group)),
-        )
+        person_batches: list[tuple[list[RowData], list[RowData]]] = []
+        for uid, rows in people.items():
+            active_rows = existing.get(uid, [])
+            active_ids = {row["id"] for row in active_rows}
+            archived_hits = self._matched_archived_person(session_id, uid, rows, active_ids)
+            person_batches.append((rows, [*active_rows, *archived_hits]))
+        if lore:
+            active_lore_ids = {row["id"] for row in group}
+            group = [*group, *self._matched_archived_lore(session_id, lore, active_lore_ids)]
+        return person_batches, (lore, group)
 
     async def _plan(
         self,
@@ -168,14 +213,16 @@ class Dreamer:
             return "archived", None
         if action not in ("ADD", "UPDATE", "KEEP") or not pending:
             return "", None
-        if action != "ADD" and (not old or old["status"] != "active"):
+        if action != "ADD" and (not old or old["status"] not in ("active", "archived")):
             return "", None
-        values = {}
+        values: RowData = {}
         if action != "KEEP":
             values = _memory_values(batch, operation, old, list(pending.values()))
             if not values:
                 return "", None
             values["importance"] = importance(operation.get("importance"), old.get("importance", 60))
+        if action != "ADD" and old["status"] == "archived":
+            values["status"] = "active"
         values.update(_observation_values(batch, old, list(pending.values())), updated_at=now)
         if action == "ADD":
             target_id = self.store.insert(db, batch.memory_table, dict(session_id=session_id, **values))
@@ -198,28 +245,49 @@ class Dreamer:
             return []
         candidate_ids = tuple(batch.candidates)
         binds = ", ".join("?" for _ in candidate_ids)
-        live_candidates = {
-            row[0]
+        live_candidates: set[int] = set()
+        if batch.target_type == "person_memory":
             for row in db.execute(
-                f"SELECT id FROM {batch.candidate_table} WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
+                f"SELECT id, person_name FROM {batch.candidate_table} "
+                f"WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
                 (session_id, *candidate_ids),
-            ).fetchall()
-        }
+            ).fetchall():
+                cid = row[0]
+                live_candidates.add(cid)
+                batch.candidates[cid]["person_name"] = row[1]
+        else:
+            live_candidates = {
+                row[0]
+                for row in db.execute(
+                    f"SELECT id FROM {batch.candidate_table} WHERE session_id = ? AND status = 'pending' AND id IN ({binds})",
+                    (session_id, *candidate_ids),
+                ).fetchall()
+            }
         if not live_candidates:
             return []
+        if batch.target_type == "person_memory":
+            latest = max(
+                (batch.candidates[cid] for cid in live_candidates),
+                key=lambda row: (row["observed_at"], row["id"]),
+            )
+            self.store.sync_person_name_in_tx(db, session_id, latest["person_id"], latest["person_name"])
         if batch.existing:
             existing_ids = tuple(batch.existing)
             existing_binds = ", ".join("?" for _ in existing_ids)
-            live_existing = {
-                row[0]
+            live_rows = {
+                row["id"]: dict(row)
                 for row in db.execute(
-                    f"SELECT id FROM {batch.memory_table} WHERE session_id = ? AND status = 'active' AND id IN ({existing_binds})",
+                    f"SELECT * FROM {batch.memory_table} "
+                    f"WHERE session_id = ? AND status IN ('active', 'archived') AND id IN ({existing_binds})",
                     (session_id, *existing_ids),
                 ).fetchall()
             }
             for eid, row in batch.existing.items():
-                if eid not in live_existing:
-                    row["status"] = "archived"
+                if eid in live_rows:
+                    row.clear()
+                    row.update(live_rows[eid])
+                else:
+                    row["status"] = "forgotten"
 
         statuses = {}
         changed = []

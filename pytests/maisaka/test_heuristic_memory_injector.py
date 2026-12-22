@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.maisaka.memory import heuristic_injector as hi_module
-from src.services.memory_service import MemoryHit, MemorySearchResult
+from src.maisaka.memory.chat_memory import chat_memory_service
 
 
 def _make_msg(
@@ -46,11 +46,7 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bot_uid = "2782049248"
-    monkeypatch.setattr(
-        hi_module.global_config.a_memorix.integration,
-        "heuristic_memory_recall_enabled",
-        True,
-    )
+    monkeypatch.setattr(hi_module.global_config.chat_memory, "enabled", True)
     monkeypatch.setattr(hi_module, "is_bot_self", lambda platform, uid: str(uid) == bot_uid)
     monkeypatch.setattr(
         hi_module.chat_manager,
@@ -64,7 +60,6 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
         ),
     )
     monkeypatch.setattr(hi_module.chat_manager, "get_session_name", lambda sid: "测试群")
-    monkeypatch.setattr(hi_module, "count_messages", lambda **kwargs: 200)
 
     now = 1762914726.0  # 2026-11-12 10:32:06
     window_start = now - 3600.0
@@ -102,40 +97,11 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
 
     injector = hi_module.HeuristicMemoryInjector()
 
-    async def fake_impression(context):
-        window_str = injector._format_message_window(context.recent_messages, context.focus_messages)
-        assert "今天吃啥" in window_str
-        assert "【当前触发焦点" in window_str
-        return "大家早上聊游戏，最后yhggeM询问今天吃什么"
-
-    monkeypatch.setattr(injector, "_build_chat_impression", fake_impression)
-
-    async def fake_search(query: str, **kwargs):
-        if "吃啥" in query or "推荐" in query:
-            return MemorySearchResult(
-                hits=[
-                    MemoryHit(
-                        content="蛋白表示不想老是吃螺蛳粉或黄焖鸡，想换点不一样的",
-                        score=0.82,
-                        hash_value="food_pref",
-                        source="chat_summary:test_group",
-                        metadata={"source_type": "chat_summary", "chat_id": "test_group"},
-                    )
-                ]
-            )
-        return MemorySearchResult(
-            hits=[
-                MemoryHit(
-                    content="Maniac.分享了Smoggy宣布入驻B站的视频",
-                    score=0.85,
-                    hash_value="smoggy_vid",
-                    source="chat_summary:test_group",
-                    metadata={"source_type": "chat_summary", "chat_id": "test_group"},
-                )
-            ]
-        )
-
-    monkeypatch.setattr(hi_module.memory_service, "search", fake_search)
+    monkeypatch.setattr(
+        chat_memory_service,
+        "build_recall_injection",
+        lambda **kwargs: _async_result("【ChatMemory】当前记忆"),
+    )
 
     result = await injector.build_injection_message(
         session_id="test_group",
@@ -143,8 +109,7 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
         source_messages=recent_messages[-2:],
     )
 
-    assert "【关联长期记忆-内部参考" in result
-    assert "蛋白表示不想老是吃螺蛳粉或黄焖鸡" in result
+    assert "【ChatMemory】当前记忆" in result
     assert "【你近期在本群的历史发言回顾-内部参考" in result
     assert "吃点螺蛳粉或者黄焖鸡" in result
     assert "怎么老是这些 / 来点不一样的" in result
@@ -155,6 +120,10 @@ async def test_heuristic_injector_recalls_cross_window_self_replies_and_focus_me
     assert "再吃两顿是不是直接胖十斤了" not in result
     assert "[11-10 周一 " in result
     assert "[11-11 周二 " in result
+
+
+async def _async_result(value: str) -> str:
+    return value
 
 
 def test_select_self_reply_exchanges_skips_unrelated_recent_and_filters_cliches() -> None:

@@ -50,8 +50,7 @@ vi.mock('@/routes/resource/learning', () => ({ LearningPage: StubPage }))
 vi.mock('@/routes/resource/expression/index.tsx', () => ({ ExpressionManagementPage: StubPage }))
 vi.mock('@/routes/person', () => ({ PersonManagementPage: StubPage }))
 vi.mock('@/routes/resource/jargon/index.tsx', () => ({ JargonManagementPage: StubPage }))
-vi.mock('@/routes/resource/knowledge-graph/index.tsx', () => ({ KnowledgeGraphPage: StubPage }))
-vi.mock('@/routes/resource/knowledge-base', () => ({ KnowledgeBasePage: StubPage }))
+vi.mock('@/routes/resource/chat-memory', () => ({ ChatMemoryPage: StubPage }))
 vi.mock('@/routes/monitor/index.tsx', () => ({ PlannerMonitorPage: StubPage }))
 vi.mock('@/routes/chat/index', () => ({ ChatPage: StubPage }))
 vi.mock('@/routes/chat-management', () => ({ ChatManagementPage: StubPage }))
@@ -89,8 +88,7 @@ const expectedPaths = [
   '/resource/expression',
   '/resource/jargon',
   '/resource/person',
-  '/resource/knowledge-graph',
-  '/resource/knowledge-base',
+  '/resource/chat-memory',
   '/plugins',
   '/extensions',
   '/extensions/$pluginId/$pageId',

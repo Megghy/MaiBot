@@ -205,6 +205,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._planner_continuation_active = False
         self._pending_planner_decision_hint = ""
         self._pending_planner_reply_reference = ""
+        self._pending_planner_target_message: Optional[SessionMessage] = None
         self._planner_interrupt = PlannerInterruptController()
         self._monitor_session_start_task: Optional[asyncio.Task[None]] = None
         self._monitor_visual_refresh_keys: set[tuple[str, str]] = set()
@@ -1316,6 +1317,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._planner_continuation_active = False
         self._pending_planner_decision_hint = ""
         self._pending_planner_reply_reference = ""
+        self._pending_planner_target_message = None
 
     def _is_planner_continuation_active(self) -> bool:
         """判断当前是否保持连续 Planner 状态。"""
@@ -1345,6 +1347,18 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         ref = self._pending_planner_reply_reference
         self._pending_planner_reply_reference = ""
         return ref
+
+    def _set_pending_planner_target_message(self, message: Optional[SessionMessage]) -> None:
+        """暂存无待处理新消息（如定时巡检）时插件转交 Planner 的目标消息。"""
+
+        self._pending_planner_target_message = message
+
+    def _consume_pending_planner_target_message(self) -> Optional[SessionMessage]:
+        """读取并清空一次性的插件转交 Planner 目标消息。"""
+
+        target = self._pending_planner_target_message
+        self._pending_planner_target_message = None
+        return target
 
     def _ensure_background_tasks_running(self) -> None:
         """确保后台任务仍在运行，若崩溃则自动拉起。"""

@@ -1383,35 +1383,19 @@ class RuntimeDataCapabilityMixin:
         except (TypeError, ValueError):
             limit_value = 5
 
-        mode = str(args.get("mode", "search") or "search").strip() or "search"
-        chat_id = str(args.get("chat_id", "") or "").strip()
-        person_id = str(args.get("person_id", "") or "").strip()
-        user_id = str(args.get("user_id", "") or "").strip()
-        group_id = str(args.get("group_id", "") or "").strip()
-        respect_filter = bool(args.get("respect_filter", True))
-        time_start = args.get("time_start")
-        time_end = args.get("time_end")
+        from src.config.config import global_config
+        from src.maisaka.memory.chat_memory import chat_memory_service
 
-        try:
-            from src.services.memory_service import memory_service
+        session_id = str(args.get("session_id", args.get("chat_id", "")) or "").strip()
+        if not global_config.chat_memory.enabled or not session_id:
+            return {"success": True, "content": ""}
 
-            result = await memory_service.search(
-                query,
-                limit=limit_value,
-                mode=mode,
-                chat_id=chat_id,
-                person_id=person_id,
-                time_start=time_start,
-                time_end=time_end,
-                respect_filter=respect_filter,
-                user_id=user_id,
-                group_id=group_id,
-            )
-            if not result.success:
-                return {"success": False, "error": result.error or "长期记忆检索失败"}
-            knowledge_info = result.to_text(limit=limit_value)
-            content = f"你知道这些知识: {knowledge_info}" if knowledge_info else f"你不太了解有关{query}的知识"
-            return {"success": True, "content": content}
-        except Exception as e:
-            logger.error(f"[cap.knowledge.search] 执行失败: {e}", exc_info=True)
-            return {"success": False, "error": str(e)}
+        result = await chat_memory_service.search_memories(
+            session_id,
+            query=query,
+            person_name=str(args.get("person_name", "") or "").strip(),
+            limit=limit_value,
+        )
+        hits = result["hits"]
+        content = "\n".join(str(hit.get("content", "")) for hit in hits if hit.get("content"))
+        return {"success": True, "content": content}

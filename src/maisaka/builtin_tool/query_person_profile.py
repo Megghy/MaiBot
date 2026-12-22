@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from src.core.tooling import ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
-from src.services.memory_service import memory_service
+from src.maisaka.memory.chat_memory.service import chat_memory_service
 
 from .context import BuiltinToolRuntimeContext
 
@@ -17,13 +17,16 @@ def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
 
     return ToolSpec(
         name="query_person_profile",
-        description="查询人物画像。当需要查询与某人的关系时使用。",
+        description=(
+            "查询当前群友的熟人记忆档案（核心背景 CORE、常玩梗/细节 BANTER 与历史归档记忆）。"
+            "提到某位群友、需要了解对方背景或玩梗素材时使用。"
+        ),
         parameters_schema={
             "type": "object",
             "properties": {
                 "person_id": {
                     "type": "string",
-                    "description": "内部人物ID；明确给出时填。",
+                    "description": "群友用户 ID（如 QQ 号）；明确知道时填。",
                 },
                 "person_name": {
                     "type": "string",
@@ -31,7 +34,7 @@ def get_tool_spec(*, enabled: bool = True) -> ToolSpec:
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "证据上限。",
+                    "description": "返回记忆条数上限。",
                     "default": DEFAULT_PROFILE_LIMIT,
                 },
             },
@@ -50,40 +53,79 @@ def _normalize_limit(raw_limit: Any) -> int:
     return max(1, min(limit, 20))
 
 
-def _extract_profile_text(payload: Dict[str, Any]) -> str:
-    return str(payload.get("profile_text") or payload.get("summary") or "").strip()
-
-
-def _extract_traits(profile_text: str) -> list[str]:
-    traits: list[str] = []
-    for line in profile_text.splitlines():
-        clean_line = line.strip().strip("-").strip()
-        if clean_line:
-            traits.append(clean_line)
-        if len(traits) >= 8:
-            break
-    return traits
-
-
-def _build_structured_content(
+async def _handle_chat_memory_profile(
+    tool_ctx: BuiltinToolRuntimeContext,
+    invocation: ToolInvocation,
     *,
-    payload: Dict[str, Any],
-    requested_person_id: str,
-    requested_person_name: str,
+    person_id: str,
+    person_name: str,
     limit: int,
-) -> Dict[str, Any]:
-    profile_text = _extract_profile_text(payload)
-    return {
-        "success": bool(payload.get("success")),
-        "summary": profile_text,
-        "traits": _extract_traits(profile_text),
-        "person_id": str(payload.get("person_id") or requested_person_id or "").strip(),
-        "person_name": str(payload.get("person_name") or requested_person_name or "").strip(),
-        "profile_source": str(payload.get("profile_source") or "").strip(),
-        "has_manual_override": bool(payload.get("has_manual_override", False)),
-        "from_cache": bool(payload.get("from_cache", False)),
-        "limit": limit,
-    }
+) -> ToolExecutionResult:
+    session_id = str(tool_ctx.runtime.session_id or "").strip()
+    if not session_id:
+        return tool_ctx.build_failure_result(invocation.tool_name, "缺少当前会话标识，无法查询人物档案。")
+
+    try:
+        payload = await chat_memory_service.query_person_profile(
+            session_id,
+            person_id=person_id,
+            person_name=person_name,
+            limit=max(limit, 12) if invocation.arguments.get("limit") is None else limit,
+        )
+    except Exception as exc:
+        return tool_ctx.build_failure_result(invocation.tool_name, f"人物档案查询失败：{exc}")
+
+    people: list[dict[str, Any]] = list(payload.get("people") or [])
+    if not people:
+        target_label = person_name or person_id
+        return tool_ctx.build_success_result(
+            invocation.tool_name,
+            f"当前群聊记忆库中暂无关于「{target_label}」的人物档案记录。",
+            structured_content={
+                "backend": "chat_memory",
+                "success": True,
+                "found": False,
+                "person_id": person_id,
+                "person_name": person_name,
+                "people": [],
+            },
+        )
+
+    def _fmt_items(items_with_ids: list[dict[str, Any]] | None, fallback_texts: list[str]) -> list[str]:
+        if items_with_ids:
+            return [f"- [person_memory#{entry['id']}] {entry['content']}" for entry in items_with_ids]
+        return [f"- {item}" for item in fallback_texts]
+
+    blocks: list[str] = []
+    for person in people:
+        lines = [f"人物档案：{person['person_name']} (ID: {person['person_id']})"]
+        if person["core"]:
+            lines.append("【核心背景 CORE】")
+            lines.extend(_fmt_items(person.get("core_items"), person["core"]))
+        if person["banter"]:
+            lines.append("【熟人梗/细节 BANTER】")
+            lines.extend(_fmt_items(person.get("banter_items"), person["banter"]))
+        if person["archived"]:
+            lines.append("【历史归档记忆】")
+            lines.extend(_fmt_items(person.get("archived_items"), person["archived"]))
+        blocks.append("\n".join(lines))
+
+    summary = "\n\n".join(blocks)
+    first = people[0]
+    return tool_ctx.build_success_result(
+        invocation.tool_name,
+        summary,
+        structured_content={
+            "backend": "chat_memory",
+            "success": True,
+            "found": True,
+            "summary": summary,
+            "person_id": first["person_id"],
+            "person_name": first["person_name"],
+            "people": people,
+            "limit": limit,
+        },
+    )
 
 
 async def handle_tool(
@@ -103,50 +145,10 @@ async def handle_tool(
         )
 
     limit = _normalize_limit(invocation.arguments.get("limit"))
-    try:
-        if person_id:
-            payload = await memory_service.profile_admin(
-                action="query",
-                person_id=person_id,
-                limit=limit,
-            )
-        else:
-            payload = await memory_service.profile_admin(
-                action="query",
-                person_keyword=person_name,
-                limit=limit,
-            )
-    except Exception as exc:
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            f"人物画像查询失败：{exc}",
-        )
-
-    if not isinstance(payload, dict):
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            "人物画像查询失败：invalid_payload",
-        )
-
-    structured_content = _build_structured_content(
-        payload=payload,
-        requested_person_id=person_id,
-        requested_person_name=person_name,
+    return await _handle_chat_memory_profile(
+        tool_ctx,
+        invocation,
+        person_id=person_id,
+        person_name=person_name,
         limit=limit,
-    )
-    if not bool(payload.get("success")):
-        error_message = str(payload.get("error") or "未找到人物画像。").strip()
-        return tool_ctx.build_failure_result(
-            invocation.tool_name,
-            error_message,
-            structured_content=structured_content,
-        )
-
-    profile_text = structured_content["summary"]
-    if not profile_text:
-        profile_text = "未找到可用的人物画像。"
-    return tool_ctx.build_success_result(
-        invocation.tool_name,
-        profile_text,
-        structured_content=structured_content,
     )

@@ -14,8 +14,10 @@ from src.config.config import config_manager, global_config
 from src.config.official_configs import ChatMemoryConfig
 from src.services.bot_account_service import is_bot_self
 
+from .admin import ChatMemoryAdmin
 from .dreamer import Dreamer
 from .historian import Historian, MemoryMessage, WindowBuffer, index_embeddings, message_timestamp
+from .prompts import clean_text
 from .retriever import Retriever
 from .store import ChatMemoryStore, resolve_db_path
 
@@ -23,32 +25,44 @@ logger = get_logger("chat_memory")
 CHAT_MEMORY_BASELINE_MARKER = "【熟人基线与近期脉络-内部参考】"
 
 
-def _referenced_people(message: Any) -> Iterator[str]:
-    yield str(message.message_info.user_info.user_id)
+def _referenced_people(message: Any) -> Iterator[tuple[str, str]]:
+    info = message.message_info.user_info
+    sender_name = clean_text(getattr(info, "user_cardname", "")) or clean_text(getattr(info, "user_nickname", ""))
+    yield str(info.user_id), sender_name
     for component in getattr(getattr(message, "raw_message", None), "components", ()):
         if isinstance(component, AtComponent):
-            yield component.target_user_id
+            at_name = clean_text(getattr(component, "target_user_cardname", "")) or clean_text(
+                getattr(component, "target_user_nickname", "")
+            )
+            yield component.target_user_id, at_name
         elif isinstance(component, ReplyComponent) and component.target_message_sender_id:
-            yield component.target_message_sender_id
+            reply_name = clean_text(getattr(component, "target_message_sender_cardname", "")) or clean_text(
+                getattr(component, "target_message_sender_nickname", "")
+            )
+            yield component.target_message_sender_id, reply_name
 
 
-def _active_speakers(anchor: Any, sources: Sequence[Any], limit: int) -> list[str]:
+def _active_speakers(anchor: Any, sources: Sequence[Any], limit: int) -> list[tuple[str, str]]:
     ordered = [anchor, *sorted(sources, key=lambda message: message_timestamp(message.timestamp), reverse=True)]
-    speakers: dict[str, None] = {}
+    speakers: dict[str, str] = {}
     for message in ordered:
-        for uid in _referenced_people(message):
-            if uid and uid not in speakers and not is_bot_self(message.platform, uid):
-                speakers[uid] = None
-                if len(speakers) == limit:
-                    return list(speakers)
-    return list(speakers)
+        for uid, live_name in _referenced_people(message):
+            if not uid or is_bot_self(message.platform, uid):
+                continue
+            if uid in speakers:
+                if not speakers[uid] and live_name:
+                    speakers[uid] = live_name
+                continue
+            if len(speakers) < limit:
+                speakers[uid] = live_name
+    return list(speakers.items())
 
 
 def _baseline(
     store: ChatMemoryStore, cfg: ChatMemoryConfig, session_id: str, anchor: Any, sources: Sequence[Any]
 ) -> list[str]:
     lines = []
-    for uid in _active_speakers(anchor, sources, cfg.max_baseline_profiles):
+    for uid, live_name in _active_speakers(anchor, sources, cfg.max_baseline_profiles):
         rows = store.rows(
             "SELECT person_name, content FROM person_memories "
             "WHERE session_id = ? AND person_id = ? AND category = 'CORE' AND status = 'active' "
@@ -56,7 +70,8 @@ def _baseline(
             (session_id, uid, cfg.max_core_per_person),
         )
         if rows:
-            lines.append(f"{rows[0]['person_name']} · " + "；".join(row["content"] for row in rows))
+            display_name = live_name or rows[0]["person_name"]
+            lines.append(f"{display_name} · " + "；".join(row["content"] for row in rows))
     recent = store.rows(
         "SELECT end_ts, title, p2, p4 FROM compartments WHERE session_id = ? ORDER BY end_ts DESC, seq DESC LIMIT ?",
         (session_id, cfg.baseline_recent_compartments),
@@ -82,8 +97,10 @@ class _Runtime:
         self.active_reads = 0
         self.stopping = False
         self.retry_after: dict[str, float] = {}
+        self.dream_failures: dict[str, int] = {}
         self.window_failures: dict[str, int] = {}
         self.window_retry_after: dict[str, float] = {}
+        self._known_names: dict[tuple[str, str], str] = {}
         self.scheduler = asyncio.create_task(self._schedule())
 
     @contextmanager
@@ -109,6 +126,42 @@ class _Runtime:
         if not buffer.messages:
             del self.buffers[sid]
 
+    def snapshot(self, session_id: str) -> dict[str, int | bool]:
+        return {
+            "buffered_messages": len(self.buffers[session_id].messages) if session_id in self.buffers else 0,
+            "queued_windows": len(self.windows[session_id]) if session_id in self.windows else 0,
+            "summarizing": session_id in self.historian_tasks,
+            "dreaming": session_id in self.dream_tasks,
+            "window_failures": self.window_failures.get(session_id, 0),
+        }
+
+    def flush(self, session_id: str) -> int:
+        buffer = self.buffers.pop(session_id, None)
+        if buffer is None or not buffer.messages:
+            return 0
+        messages = buffer.take()
+        self.submit(session_id, [messages])
+        return len(messages)
+
+    async def reset(self, session_id: str) -> None:
+        task = self.historian_tasks.pop(session_id, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        dream = self.dream_tasks.pop(session_id, None)
+        if dream is not None:
+            dream.cancel()
+            await asyncio.gather(dream, return_exceptions=True)
+        self.buffers.pop(session_id, None)
+        self.windows.pop(session_id, None)
+        self.window_failures.pop(session_id, None)
+        self.window_retry_after.pop(session_id, None)
+        self.retry_after.pop(session_id, None)
+        self.dream_failures.pop(session_id, None)
+        for key in [k for k in self._known_names if k[0] == session_id]:
+            del self._known_names[key]
+        self.retriever.invalidate(session_id)
+
     def submit(self, session_id: str, windows: Sequence[list[MemoryMessage]]) -> None:
         if windows:
             self.windows[session_id].extend(windows)
@@ -128,19 +181,24 @@ class _Runtime:
                 historian = Historian(self.store, self.cfg)
                 try:
                     summary = await historian.summarize(session_id, queue[0])
+                    item = await asyncio.to_thread(historian.commit, session_id, summary)
                 except Exception as exc:
                     failures = self.window_failures.get(session_id, 0) + 1
+                    detail = f": {msg}" if (msg := " ".join(str(exc).split())[:160]) else ""
                     if failures >= 3:
-                        logger.warning(f"聊天记忆窗口连续失败 3 次已丢弃 ({session_id}): {type(exc).__name__}")
+                        logger.warning(f"聊天记忆窗口连续失败 3 次已丢弃 ({session_id}): {type(exc).__name__}{detail}")
                         queue.popleft()
                         self.window_failures.pop(session_id, None)
                         self.window_retry_after.pop(session_id, None)
                         continue
+                    delay = min(120, 30 * (2 ** min(failures - 1, 2)))
                     self.window_failures[session_id] = failures
-                    self.window_retry_after[session_id] = time.monotonic() + 30
-                    logger.warning(f"聊天记忆窗口整理失败 ({session_id}, 第 {failures} 次): {type(exc).__name__}")
+                    self.window_retry_after[session_id] = time.monotonic() + delay
+                    logger.warning(
+                        f"聊天记忆窗口整理失败 ({session_id}, 第 {failures} 次, {delay}s 后重试): "
+                        f"{type(exc).__name__}{detail}"
+                    )
                     return
-                item = await asyncio.to_thread(historian.commit, session_id, summary)
                 queue.popleft()
                 self.window_failures.pop(session_id, None)
                 self.window_retry_after.pop(session_id, None)
@@ -190,10 +248,17 @@ class _Runtime:
         try:
             result = await Dreamer(self.store, self.cfg).run(session_id)
         except Exception as exc:
-            logger.warning(f"聊天记忆合并失败 ({session_id}): {type(exc).__name__}")
-            self.retry_after[session_id] = time.monotonic() + 30
+            failures = self.dream_failures.get(session_id, 0) + 1
+            self.dream_failures[session_id] = failures
+            delay = min(300, 30 * (2 ** min(failures - 1, 4)))
+            detail = f": {msg}" if (msg := " ".join(str(exc).split())[:160]) else ""
+            logger.warning(
+                f"聊天记忆合并失败 ({session_id}, 第 {failures} 次, {delay}s 后重试): {type(exc).__name__}{detail}"
+            )
+            self.retry_after[session_id] = time.monotonic() + delay
             return {"failed": 1}
         else:
+            self.dream_failures.pop(session_id, None)
             self.retry_after.pop(session_id, None)
             self.retriever.invalidate(session_id)
             return result
@@ -271,6 +336,24 @@ class ChatMemoryService:
         if hasattr(info, "group_info") and info.group_info is None:
             return
         if (entry := MemoryMessage.from_message(message)) is not None:
+            user_info = info.user_info
+            observed_name = clean_text(getattr(user_info, "user_cardname", "")) or clean_text(
+                getattr(user_info, "user_nickname", "")
+            )
+            name_key = (entry.session_id, entry.person_id)
+            if (
+                observed_name
+                and observed_name != entry.person_id
+                and not is_bot_self(entry.platform, entry.person_id)
+                and runtime._known_names.get(name_key) != observed_name
+            ):
+                with runtime.reading():
+                    updated = await asyncio.to_thread(
+                        runtime.store.sync_person_name, entry.session_id, entry.person_id, observed_name
+                    )
+                runtime._known_names[name_key] = observed_name
+                if updated:
+                    runtime.retriever.invalidate(entry.session_id)
             runtime.enqueue(entry)
 
     async def build_baseline_injection(
@@ -309,6 +392,150 @@ class ChatMemoryService:
     def get_stats(self, session_id: str = "") -> dict[str, Any]:
         runtime = self._runtime
         return runtime.store.get_stats(session_id) if runtime is not None else {}
+
+    def require_runtime(self) -> _Runtime:
+        runtime = self._runtime
+        if runtime is None:
+            raise ChatMemoryDisabledError
+        return runtime
+
+    def runtime_snapshot(self, session_id: str) -> dict[str, int | bool]:
+        return self.require_runtime().snapshot(session_id)
+
+    async def flush_session(self, session_id: str) -> int:
+        return self.require_runtime().flush(session_id)
+
+    async def reset_session(self, session_id: str) -> None:
+        runtime = self.require_runtime()
+        await runtime.reset(session_id)
+        await asyncio.to_thread(runtime.store.reset, session_id)
+
+    async def recall_preview(self, session_id: str, query: str) -> dict[str, Any]:
+        runtime = self.require_runtime()
+        with runtime.reading():
+            return await runtime.retriever.preview(session_id, query)
+
+    async def search_memories(
+        self,
+        session_id: str,
+        *,
+        query: str = "",
+        target_type: str = "all",
+        person_name: str = "",
+        start_iso: str | None = None,
+        end_iso: str | None = None,
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        runtime = self._runtime
+        if runtime is None:
+            return {"query": query, "mode": "disabled", "hits": []}
+        with runtime.reading():
+            return await runtime.retriever.search_tool(
+                session_id,
+                query=query,
+                target_type=target_type,
+                person_name=person_name,
+                start_iso=start_iso,
+                end_iso=end_iso,
+                limit=limit,
+            )
+
+    async def query_person_profile(
+        self,
+        session_id: str,
+        *,
+        person_id: str = "",
+        person_name: str = "",
+        limit: int = 12,
+    ) -> dict[str, Any]:
+        runtime = self._runtime
+        if runtime is None:
+            return {"found": False, "people": []}
+        safe_limit = max(1, min(int(limit), 30))
+        with runtime.reading():
+            rows = await asyncio.to_thread(
+                runtime.store.find_person_memories,
+                session_id,
+                person_id=person_id,
+                person_name=person_name,
+                include_archived=True,
+                limit=safe_limit,
+            )
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            pid = str(row["person_id"])
+            entry = grouped.setdefault(
+                pid,
+                {
+                    "person_id": pid,
+                    "person_name": str(row["person_name"]),
+                    "core": [],
+                    "banter": [],
+                    "archived": [],
+                    "core_items": [],
+                    "banter_items": [],
+                    "archived_items": [],
+                },
+            )
+            content = str(row["content"])
+            item_ref = {"id": int(row["id"]), "content": content}
+            if row["status"] == "archived":
+                entry["archived"].append(content)
+                entry["archived_items"].append(item_ref)
+            elif row["category"] == "CORE":
+                entry["core"].append(content)
+                entry["core_items"].append(item_ref)
+            else:
+                entry["banter"].append(content)
+                entry["banter_items"].append(item_ref)
+        people = list(grouped.values())
+        return {"found": bool(people), "people": people}
+
+    async def correct_memory(
+        self,
+        session_id: str,
+        *,
+        target_type: str,
+        memory_id: int,
+        new_content: str,
+        new_title: str = "",
+    ) -> dict[str, Any]:
+        runtime = self.require_runtime()
+        with runtime.reading():
+            mutation = await asyncio.to_thread(
+                ChatMemoryAdmin(runtime.store).correct_in_session,
+                session_id,
+                target_type,
+                int(memory_id),
+                content=new_content,
+                title=new_title,
+            )
+            if mutation.items:
+                await index_embeddings(runtime.store, runtime.cfg, session_id, mutation.items)
+            runtime.retriever.invalidate(session_id)
+            return mutation.row
+
+    async def forget_memory(
+        self,
+        session_id: str,
+        *,
+        target_type: str,
+        memory_id: int,
+    ) -> dict[str, Any]:
+        runtime = self.require_runtime()
+        with runtime.reading():
+            mutation = await asyncio.to_thread(
+                ChatMemoryAdmin(runtime.store).forget_in_session,
+                session_id,
+                target_type,
+                int(memory_id),
+            )
+            runtime.retriever.invalidate(session_id)
+            return mutation.row
+
+
+class ChatMemoryDisabledError(RuntimeError):
+    pass
 
 
 chat_memory_service = ChatMemoryService()

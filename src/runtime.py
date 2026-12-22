@@ -22,7 +22,6 @@ _shutdown_deadline: float | None = None
 SHUTDOWN_TIMEOUT = 50.0  # 为 Runner 的 60 秒硬截止保留余量。
 IMAGE_SYNC_TIMEOUT = 5.0
 MEMORY_WRITER_TIMEOUT = 5.0
-MEMORY_KERNEL_TIMEOUT = 30.0
 FINAL_CLEANUP_TIMEOUT = 5.0
 _RunResultT = TypeVar("_RunResultT")
 # print("-----------------------------------------")
@@ -229,8 +228,8 @@ def easter_egg():
 async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
     global _shutdown_deadline
     shutdown_deadline = time.monotonic() + SHUTDOWN_TIMEOUT
-    # 前置关闭（含图片同步）共享 10 秒，不能挤占写入者、内核和最终任务清理的预算。
-    _shutdown_deadline = shutdown_deadline - MEMORY_WRITER_TIMEOUT - MEMORY_KERNEL_TIMEOUT - FINAL_CLEANUP_TIMEOUT
+    # 前置关闭共享预算，保留时间给记忆服务与最终任务清理。
+    _shutdown_deadline = shutdown_deadline - MEMORY_WRITER_TIMEOUT - FINAL_CLEANUP_TIMEOUT
     try:
         request_shutdown("graceful_shutdown")
         logger.info(t("startup.shutdown_started"))
@@ -316,11 +315,8 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
             and success
         )
 
-        # 先停止记忆写入者，再等待内核持久化、关闭存储和释放 writer lock。
-        # 必须早于 remaining_tasks 的粗粒度取消。
-        from src.A_memorix.host_service import a_memorix_host_service
+        # 先停止记忆写入者，必须早于 remaining_tasks 的粗粒度取消。
         from src.maisaka.memory.chat_memory import chat_memory_service
-        from src.services.memory_flow_service import memory_automation_service
         from src.emoji_system.emoji_manager import emoji_manager
         from src.mcp_module.service import get_mcp_service
 
@@ -328,20 +324,7 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
         _shutdown_deadline += MEMORY_WRITER_TIMEOUT
         success = (
             await _await_shutdown_step(
-                memory_automation_service.shutdown(), timeout=MEMORY_WRITER_TIMEOUT, step_name="停止记忆自动写入"
-            )
-            and success
-        )
-        success = (
-            await _await_shutdown_step(
                 chat_memory_service.shutdown(), timeout=MEMORY_WRITER_TIMEOUT, step_name="关闭 ChatMagicContext"
-            )
-            and success
-        )
-        _shutdown_deadline += MEMORY_KERNEL_TIMEOUT
-        success = (
-            await _await_shutdown_step(
-                a_memorix_host_service.stop(), timeout=MEMORY_KERNEL_TIMEOUT, step_name="关闭 A_Memorix 并持久化"
             )
             and success
         )

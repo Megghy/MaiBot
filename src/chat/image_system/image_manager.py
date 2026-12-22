@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Dict, Optional, Set
+from typing import Dict, Optional
 
 import asyncio
 import base64
@@ -54,20 +54,15 @@ class ImageManager:
         """初始化图片管理器。"""
         _ensure_image_dir_exists()
         self._pending_description_tasks: Dict[str, asyncio.Task[None]] = {}
-        self._description_sync_tasks: Set[asyncio.Task[None]] = set()
         self.cleanup_legacy_image_registration_records()
 
         logger.info("图片管理器初始化完成")
 
     async def shutdown(self) -> None:
-        """等待描述构建及其派生的记忆同步任务完成。"""
+        """等待描述构建任务完成。"""
         builds = list(self._pending_description_tasks.values())
         if builds:
             await asyncio.gather(*builds, return_exceptions=True)
-        # 构建完成回调会创建同步任务；先让这些回调完成注册。
-        await asyncio.sleep(0)
-        if self._description_sync_tasks:
-            await asyncio.gather(*list(self._description_sync_tasks))
 
     def _get_image_record(self, image_hash: str) -> Optional[Images]:
         """根据哈希获取图片记录。"""
@@ -219,29 +214,6 @@ class ImageManager:
             logger.debug(f"图片描述后台任务结束时捕获异常，哈希值: {image_hash}，错误: {exc}")
             return
 
-
-        async def sync_description_to_memory() -> None:
-            try:
-                record = self._get_image_record(image_hash)
-                if record is None or not record.description:
-                    return
-                from src.services.memory_service import memory_service
-
-                result = await memory_service.image_memory(
-                    action="describe",
-                    content_hash=image_hash,
-                    text=f"[图片：{record.description}]",
-                )
-                if not result.get("success"):
-                    raise RuntimeError(str(result.get("error") or "图片描述同步失败"))
-            except Exception as exc:
-                logger.warning(f"同步图片描述到记忆失败，哈希值: {image_hash}，错误: {exc}")
-
-        sync_task = asyncio.create_task(
-            sync_description_to_memory(), name=f"A_Memorix.image_description.{image_hash[:12]}"
-        )
-        self._description_sync_tasks.add(sync_task)
-        sync_task.add_done_callback(self._description_sync_tasks.discard)
 
         try:
             from src.maisaka.visual.chat_history_refresher import log_tracked_image_recognition_completed
@@ -500,6 +472,7 @@ class ImageManager:
 
     async def _generate_image_description(self, image_bytes: bytes, image_format: str) -> str:
         prompt_template = prompt_manager.get_prompt("image_description")
+        prompt_template.add_context("current_time", datetime.now().strftime("%Y-%m-%d %H:%M"))
         prompt = await prompt_manager.render_prompt(prompt_template)
         request_bytes, request_image_format, _ = await asyncio.to_thread(
             ImageUtils.prepare_image_for_vlm, image_bytes, image_format

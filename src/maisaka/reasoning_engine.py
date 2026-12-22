@@ -44,7 +44,6 @@ from src.llm_models.payload_content.context_item import (
 from src.llm_models.payload_content.tool_option import ToolCall
 from src.services import database_service as database_api
 from src.maisaka.display.display_utils import format_tool_call_for_display
-from src.maisaka.utils.tool_post_execution import handle_tool_post_execution_effects
 from src.maisaka.utils.tool_record_payload import build_tool_record_payload, normalize_tool_record_value
 
 from src.maisaka.builtin_tool import (
@@ -85,7 +84,6 @@ from src.maisaka.jargon_context_matcher import (
     extract_jargon_reference_contents,
 )
 from src.maisaka.memory.heuristic_injector import heuristic_memory_injector
-from src.maisaka.memory.image_injector import image_memory_injector
 from src.maisaka.monitor.tool_media import build_tool_result_images
 from src.maisaka.context.compaction import ContextSummaryMessage, build_context_summary
 from src.maisaka.monitor.events import (
@@ -346,19 +344,9 @@ class MaisakaReasoningEngine:
                 logger.debug(f"{self._runtime.log_prefix} 人物画像自动注入失败，已跳过: {exc}")
                 return []
 
-        async def build_image_memory_message() -> str:
-            try:
-                return await image_memory_injector.build_injection_message(
-                    session_id=str(self._runtime.session_id or ""),
-                    source_messages=source_messages,
-                )
-            except Exception as exc:
-                logger.debug(f"{self._runtime.log_prefix} 图片记忆自然拉起失败，已跳过: {exc}")
-                return ""
-
-        pending = {"启发式记忆", "人物画像", "图片记忆"}
+        pending = {"启发式记忆", "人物画像"}
         if round_text is not None:
-            self._runtime._update_stage_status("组织上下文", "正在准备：启发式记忆、人物画像、图片记忆", round_text=round_text)
+            self._runtime._update_stage_status("组织上下文", "正在准备：启发式记忆、人物画像", round_text=round_text)
 
         async def measure_injection(name: str, build: Callable[[], Awaitable[Any]]) -> Any:
             started = time.perf_counter()
@@ -369,19 +357,16 @@ class MaisakaReasoningEngine:
                 pending.discard(name)
                 logger.info(f"{self._runtime.log_prefix} 上下文准备: {name} 耗时={elapsed:.2f}s")
                 if pending and round_text is not None:
-                    remaining = "、".join(item for item in ("启发式记忆", "人物画像", "图片记忆") if item in pending)
+                    remaining = "、".join(item for item in ("启发式记忆", "人物画像") if item in pending)
                     self._runtime._update_stage_status("组织上下文", f"正在等待：{remaining}", round_text=round_text)
 
-        heuristic_memory_message, profile_messages, image_memory_message = await asyncio.gather(
+        heuristic_memory_message, profile_messages = await asyncio.gather(
             measure_injection("启发式记忆", build_heuristic_memory_message),
             measure_injection("人物画像", build_profile_messages),
-            measure_injection("图片记忆", build_image_memory_message),
         )
         if heuristic_memory_message:
             injected_messages.append(heuristic_memory_message)
         injected_messages.extend(profile_messages)
-        if image_memory_message:
-            injected_messages.append(image_memory_message)
         return injected_messages
 
     def _refresh_jargon_reference_message(self) -> Optional[ReferenceMessage]:
@@ -680,6 +665,15 @@ class MaisakaReasoningEngine:
             detail=detail,
         )
 
+    @staticmethod
+    def _has_completed_reply_tool(tool_monitor_results: list[dict[str, Any]]) -> bool:
+        """判断本轮工具执行中是否已成功完成 reply，用于释放前置回复提示。"""
+
+        return any(
+            item.get("tool_name") == "reply" and bool(item.get("success"))
+            for item in tool_monitor_results
+        )
+
     async def _run_planner_request(
         self,
         *,
@@ -905,6 +899,8 @@ class MaisakaReasoningEngine:
 
         message_triggered, timeout_triggered, proactive_triggered = self._drain_ready_turn_triggers(queued_trigger)
         silent_reply_frequency = self._runtime._is_reply_frequency_silent()
+        consume_planner_target = getattr(self._runtime, "_consume_pending_planner_target_message", None)
+        plugin_planner_target = consume_planner_target() if callable(consume_planner_target) else None
 
         if (
             self._runtime._agent_state == self._runtime._STATE_WAIT
@@ -917,6 +913,9 @@ class MaisakaReasoningEngine:
             )
         ):
             self._runtime._mark_message_turn_unscheduled()
+            if plugin_planner_target is not None:
+                self._runtime._consume_pending_planner_decision_hint()
+                self._runtime._consume_pending_planner_reply_reference()
             logger.debug(f"{self._runtime.log_prefix} 当前仍处于 wait 状态，忽略消息触发并继续等待超时")
             return TurnStartContext([], None, timeout_triggered, proactive_triggered, silent_reply_frequency)
 
@@ -929,6 +928,10 @@ class MaisakaReasoningEngine:
         cached_messages = self._runtime._collect_pending_messages() if self._runtime._has_pending_messages() else []
         continuation_logical_turn_id: str | None = None
         if cached_messages:
+            if plugin_planner_target is not None:
+                # 延时巡检转交 Planner 期间到达新消息，丢弃过期巡检提示，避免串味到新批次。
+                self._runtime._consume_pending_planner_decision_hint()
+                self._runtime._consume_pending_planner_reply_reference()
             self._runtime._enter_running_state()
             self._runtime._update_stage_status(
                 "消息整理",
@@ -940,6 +943,14 @@ class MaisakaReasoningEngine:
                 self._runtime._chat_history.append(wait_message)
             await self._ingest_messages(cached_messages)
             trigger_message = cached_messages[-1]
+        elif plugin_planner_target is not None:
+            self._runtime._enter_running_state()
+            self._runtime._update_stage_status("规划思考", "巡检转交 Planner 处理")
+            if self._runtime._has_pending_wait_tool_call():
+                wait_message = self._build_wait_completed_message(has_new_messages=False)
+                continuation_logical_turn_id = wait_message.logical_turn_id
+                self._runtime._chat_history.append(wait_message)
+            trigger_message = plugin_planner_target
         elif proactive_triggered:
             trigger_message = self._runtime._consume_proactive_trigger_message()
             proactive_logical_turn_id = self._runtime._consume_proactive_logical_turn_id()
@@ -1094,6 +1105,7 @@ class MaisakaReasoningEngine:
                         if pending_round_messages:
                             cached_messages = pending_round_messages
                             trigger_message = pending_round_messages[-1]
+                            planner_decision_hint = ""
 
                         cycle_detail, round_text = await self._start_cycle_round(round_index)
                         state = CycleRuntimeState()
@@ -1109,7 +1121,7 @@ class MaisakaReasoningEngine:
                                 round_text=round_text,
                                 state=state,
                                 extra_injected_messages=(
-                                    [planner_decision_hint] if round_index == 0 and planner_decision_hint else None
+                                    [planner_decision_hint] if planner_decision_hint else None
                                 ),
                             )
                             cycle_detail.time_records["planner"] = state.planner_duration_ms / 1000
@@ -1124,6 +1136,8 @@ class MaisakaReasoningEngine:
                                 state=state,
                                 planner_extra_lines=state.planner_extra_lines,
                             )
+                            if planner_decision_hint and self._has_completed_reply_tool(state.tool_monitor_results):
+                                planner_decision_hint = ""
                             if should_break_after_action:
                                 break
                             continue
@@ -1144,6 +1158,7 @@ class MaisakaReasoningEngine:
 
                             cached_messages = interrupt_result.retry_messages
                             trigger_message = interrupt_result.retry_messages[-1]
+                            planner_decision_hint = ""
                             continue
                         except asyncio.CancelledError:
                             state.cycle_end = CycleEnd("cancelled", "思考任务已取消，本轮结束。")
@@ -1712,16 +1727,9 @@ class MaisakaReasoningEngine:
         result: ToolExecutionResult,
         tool_spec: Optional[ToolSpec],
     ) -> None:
-        """落库工具记录并执行工具后置副作用。"""
+        """落库工具执行记录。"""
 
-        saved_record = await self._store_tool_execution_record(invocation, result, tool_spec)
-        await handle_tool_post_execution_effects(
-            invocation=invocation,
-            result=result,
-            saved_record=saved_record,
-            chat_stream=self._runtime.chat_stream,
-            log_prefix=self._runtime.log_prefix,
-        )
+        await self._store_tool_execution_record(invocation, result, tool_spec)
 
     def _append_tool_execution_result(
         self,

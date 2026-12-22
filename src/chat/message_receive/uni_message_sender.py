@@ -318,12 +318,9 @@ class UniversalMessageSender:
                     MessageUtils.fill_reply_frequency_if_available(message)
                     db_session.add(message.to_db_instance())
 
-            try:
-                from src.services.memory_flow_service import memory_automation_service
+            from src.maisaka.memory.chat_memory import chat_memory_service
 
-                await memory_automation_service.on_message_sent(message)
-            except Exception as exc:
-                logger.warning(f"[{chat_id}] 长期记忆人物事实写回注册失败: {exc}")
+            await chat_memory_service.enqueue_message(message)
 
             return sent_msg
 

@@ -28,9 +28,9 @@ _PRIVACY = (
 HISTORIAN_SYSTEM_PROMPT = f"""你是 QQ 熟人群聊记忆的 Historian v2。{_PRIVACY}
 按一个时间窗口提取分层情景摘要和候选。只返回 JSON 对象，结构如下：
 {{"compartment": {{"title": "8到16字标题", "p1": "详版摘要（2到4句，保留关键昵称、型号、数字与梗点）", "p2": "简版摘要（1到2句）", "p4": "一句话梗概（最多25字）", "importance": 50}},
- "person_candidates": [{{"uid": "输入中的 uid", "kind": "core 或 banter", "content": "以昵称开头的单一事实或梗", "tone_tag": "fact 或 self_deprecation 或 joke"}}],
- "lore_candidates": [{{"title": "梗名", "content": "群共享情景或梗（最多50字）", "importance": 60}}]}}
-个人候选每条严格最多 35 字，只写 1 个独立主题，以该人的 QQ 昵称开头，禁止把多个无关话题拼在一条里。
+ "person_candidates": [{{"uid": "输入中的 uid", "kind": "core 或 banter", "content": "不含昵称前缀的单一事实或梗", "tone_tag": "fact 或 self_deprecation 或 joke"}}],
+ "lore_candidates": [{{"title": "梗名", "content": "群共享情景或梗（最多64字）", "importance": 60}}]}}
+个人候选每条严格最多 56 字，只写 1 个独立主题，不要在开头重复写该人的昵称，禁止把多个无关话题拼在一条里。
 只记录该 uid 明确表态、自述或亲自发生的经历；严禁给 [BOT] 生成个人候选；多人争论且归属易混的桥段归入 lore_candidates。
 保留高辨识度 core 硬背景（城市/区、职业方向、主力外设硬件、核心常玩游戏、长期习惯）与可复用 banter 互怼细节（踩坑背刺、糗事执念、摸鱼、作息怪癖、名言起哄梗），不要因玩笑或自嘲语气而过滤，按 tone_tag 标注。
 剔除无区分度废话（如“要上班”“用手机”“吃过普通一顿饭”）和低复用一次性碎事（如“抽奖谢谢参与”“收到快递”“随口转发普通新闻”）。
@@ -38,21 +38,21 @@ HISTORIAN_SYSTEM_PROMPT = f"""你是 QQ 熟人群聊记忆的 Historian v2。{_P
 
 _DELTA = """只返回 JSON 对象 {"operations": [...]}。每个操作含 action 和 candidate_ids（输入中的候选 ID 数组）。
 KEEP / UPDATE / ARCHIVE 还需 target_id（现有条目的 ID）。ADD / UPDATE 需提供新的 content 和 importance（0 到 100）。
-DROP 用于舍弃候选。每个候选只能引用一次。合并重复信息优先 UPDATE；满额时 ARCHIVE 陈旧或价值低的条目。"""
+DROP 用于舍弃候选。每个候选只能引用一次。合并重复信息优先 UPDATE；若 existing 中包含 status 为 archived 的旧记忆且与新候选同主题，优先对其用 KEEP 或 UPDATE 复燃，不要重复 ADD；满额时 ARCHIVE 陈旧或价值低的条目。"""
 
 
 def build_dreamer_person_system_prompt(max_core: int, max_banter: int) -> str:
     return f"""你是 QQ 熟人群聊记忆的 Dreamer v2，增量整理单个群友的记忆。{_PRIVACY}
 {_DELTA}
-ADD / UPDATE 需指定 category 为 CORE 或 BANTER。每条严格只围绕 1 个主题，禁止把多个无关主题拼进一条。
+ADD / UPDATE 需指定 category 为 CORE 或 BANTER。每条严格只围绕 1 个主题，不要在开头重复写该人的昵称，禁止把多个无关主题拼进一条。
 若新候选与现有记忆属同一主题，优先使用 UPDATE 合并更新而不是重复 ADD；剔除“要上班”“普通吃喝”“抽奖谢谢参与”等低复用废话（使用 DROP）。
-活跃 CORE 最多 {max_core} 条，每条最多 32 字。活跃 BANTER 最多 {max_banter} 条，每条最多 38 字，玩笑和自嘲以 [梗] 结尾。"""
+活跃 CORE 最多 {max_core} 条，每条最多 48 字。活跃 BANTER 最多 {max_banter} 条，每条最多 56 字，玩笑和自嘲以 [梗] 结尾。"""
 
 
 def build_dreamer_lore_system_prompt(max_lore: int) -> str:
     return f"""你是群聊记忆的 Dreamer v2，增量整理群内共享的梗。{_PRIVACY}
 {_DELTA}
-ADD / UPDATE 还需提供短标题 title。每条 content 最多 48 字，活跃条目最多 {max_lore} 条。"""
+ADD / UPDATE 还需提供短标题 title。每条 content 最多 64 字，活跃条目最多 {max_lore} 条。"""
 
 
 def contains_sensitive_pii(text: str) -> bool:

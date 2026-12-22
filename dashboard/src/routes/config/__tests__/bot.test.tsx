@@ -241,17 +241,6 @@ const EXPECTED_FIELD_HOOKS: Array<[string, 'replace' | 'wrapper' | 'hidden']> = 
   ['expression.learning_list', 'replace'],
   ['jargon.jargon_groups', 'replace'],
   ['jargon.learning_list', 'replace'],
-  ['a_memorix.global_memory_sharing_enabled', 'hidden'],
-  ['a_memorix.plugin.enabled', 'wrapper'],
-  ['a_memorix.person_profile.enabled', 'wrapper'],
-  ['a_memorix.integration.heuristic_memory_recall_enabled', 'wrapper'],
-  ['a_memorix.image_memory.enabled', 'wrapper'],
-  ['a_memorix.shared_memory_groups', 'replace'],
-  ['a_memorix.filter.chats', 'replace'],
-  ['a_memorix.filter.retrieval', 'wrapper'],
-  ['a_memorix.filter.retrieval.chat_stream.chats', 'replace'],
-  ['a_memorix.filter.retrieval.chat_summary.chats', 'replace'],
-  ['a_memorix.filter.retrieval.episode.chats', 'replace'],
   ['keyword_reaction.keyword_rules', 'replace'],
   ['keyword_reaction.regex_rules', 'replace'],
   ['mcp.client.roots.items', 'replace'],
@@ -692,7 +681,7 @@ describe('BotConfigPage 特征化', () => {
     it('卸载时注销全部字段 hook', async () => {
       const { unmount } = await renderBotPage()
       expect(fieldHooks.has('bot.platform')).toBe(true)
-      expect(fieldHooks.has('a_memorix.filter.retrieval')).toBe(true)
+      expect(fieldHooks.has('jargon.jargon_groups')).toBe(true)
 
       unmount()
 

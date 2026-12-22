@@ -39,7 +39,7 @@ describe('useFeatureStatus', () => {
 
   it('从嵌套 config 解析记忆与视觉开启', async () => {
     getBotConfigCachedMock.mockResolvedValue({
-      config: { a_memorix: { plugin: { enabled: true } } },
+      config: { chat_memory: { enabled: true } },
     })
     getModelConfigCachedMock.mockResolvedValue({
       config: { model_task_config: { vlm: { model_list: ['gpt-4v'] } } },
@@ -58,7 +58,7 @@ describe('useFeatureStatus', () => {
 
   it('兼容未包一层 config 的主配置与模型配置', async () => {
     getBotConfigCachedMock.mockResolvedValue({
-      a_memorix: { plugin: { enabled: true } },
+      chat_memory: { enabled: true },
     })
     getModelConfigCachedMock.mockResolvedValue({
       model_task_config: { vlm: { model_list: ['internvl'] } },
@@ -77,7 +77,7 @@ describe('useFeatureStatus', () => {
 
   it('记忆开关必须严格为 true，空或空白视觉模型不算启用', async () => {
     getBotConfigCachedMock.mockResolvedValue({
-      a_memorix: { plugin: { enabled: 'true' } },
+      chat_memory: { enabled: 'true' },
     })
     getModelConfigCachedMock.mockResolvedValue({
       model_task_config: { vlm: { model_list: ['', '  ', null] } },
@@ -96,7 +96,7 @@ describe('useFeatureStatus', () => {
 
   it('vlm.model_list 非数组时视觉保持关闭', async () => {
     getBotConfigCachedMock.mockResolvedValue({
-      a_memorix: { plugin: { enabled: true } },
+      chat_memory: { enabled: true },
     })
     getModelConfigCachedMock.mockResolvedValue({
       model_task_config: { vlm: { model_list: 'gpt-4v' } },
@@ -115,7 +115,7 @@ describe('useFeatureStatus', () => {
 
   it('模型配置失败时仍可根据主配置开启记忆，视觉关闭', async () => {
     getBotConfigCachedMock.mockResolvedValue({
-      a_memorix: { plugin: { enabled: true } },
+      chat_memory: { enabled: true },
     })
     getModelConfigCachedMock.mockRejectedValue(new Error('模型配置不可用'))
     const { result } = renderHook(() => useFeatureStatus())
@@ -194,7 +194,7 @@ describe('useFeatureStatus', () => {
     unmount()
 
     await act(async () => {
-      botDeferred.resolve({ a_memorix: { plugin: { enabled: true } } })
+      botDeferred.resolve({ chat_memory: { enabled: true } })
       await pending
     })
   })

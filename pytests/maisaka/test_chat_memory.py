@@ -224,7 +224,7 @@ async def test_retry_only_for_unsupported_json_mode(monkeypatch, unsupported):
 @pytest.mark.asyncio
 async def test_historian_windows_and_bot_privacy(store, cfg, monkeypatch):
     people = [
-        {"uid": "a", "kind": "banter", "content": f"忘带登山鞋 {PHONE}", "tone_tag": "self_deprecation"},
+        {"uid": "a", "kind": "banter", "content": f"昵称a 忘带登山鞋 {PHONE}", "tone_tag": "self_deprecation"},
         {"uid": "bot", "kind": "core", "content": "机器人爱爬山"},
         {"uid": "[BOT]", "kind": "core", "content": "机器人爱爬山"},
         {"uid": "absent", "kind": "core", "content": "不存在的成员"},
@@ -238,7 +238,7 @@ async def test_historian_windows_and_bot_privacy(store, cfg, monkeypatch):
     await Historian(store, cfg).process_window(SID, windows[0])
     assert llm[0][3][1]["uid"] == "[BOT]"
     candidates = store.rows("SELECT person_id, content, tone_tag FROM person_candidates")
-    assert [tuple(row) for row in candidates] == [("a", "昵称a 忘带登山鞋 [已隐去]", "self_deprecation")]
+    assert [tuple(row) for row in candidates] == [("a", "忘带登山鞋 [已隐去]", "self_deprecation")]
     assert tuple(store.rows("SELECT p2, p4, msg_count FROM compartments")[0]) == ("[已隐去]", "[已隐去]", 10)
     assert tuple(store.rows("SELECT title, content FROM lore_candidates")[0]) == ("[已隐去]", "[已隐去]")
     assert store.search_fts(SID, "周末爬山", 5) == [("compartment", 1)]
@@ -297,9 +297,9 @@ async def test_incremental_dreamer(store, cfg, monkeypatch):
 @pytest.mark.asyncio
 async def test_dreamer_caps(store, cfg, monkeypatch):
     set_embeddings(monkeypatch)
-    add_candidates(store, count=6)
-    add_candidates(store, count=9, kind="banter")
-    add_candidates(store, count=12, lore=True)
+    add_candidates(store, count=8)
+    add_candidates(store, count=13, kind="banter")
+    add_candidates(store, count=26, lore=True)
 
     def plan(args):
         return {
@@ -309,7 +309,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
                     candidate_ids=[c["id"]],
                     category=c.get("kind", "").upper(),
                     title=c.get("title", ""),
-                    content=c["content"] * 15,
+                    content=c["content"] * 25,
                     importance=c["id"],
                 )
                 for c in args[3]["candidates"]
@@ -318,10 +318,10 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
 
     set_llm(monkeypatch, plan)
     stats = await Dreamer(store, cfg).run(SID)
-    assert (stats["promoted"], stats["archived"]) == (27, 5)
+    assert (stats["promoted"], stats["archived"]) == (47, 5)
     counts = store.get_stats(SID)
-    assert (counts["active_core"], counts["active_banter"], counts["active_lore"]) == (4, 8, 10)
-    assert (counts["archived_memories"], counts["embeddings"]) == (3, 25)
+    assert (counts["active_core"], counts["active_banter"], counts["active_lore"]) == (6, 12, 24)
+    assert (counts["archived_memories"], counts["embeddings"]) == (3, 47)
     assert store.rows("SELECT count(*) FROM group_lore WHERE status = 'archived'")[0][0] == 2
     assert [
         row[0]
@@ -329,12 +329,19 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
             "SELECT importance FROM person_memories WHERE category = 'CORE' AND status = 'archived' ORDER BY importance"
         )
     ] == [1, 2]
+    core = store.rows("SELECT content FROM person_memories WHERE category = 'CORE'")
+    assert all(len(row[0]) <= 48 for row in core)
     banter = store.rows("SELECT content FROM person_memories WHERE category = 'BANTER'")
-    assert all(len(row[0]) <= 38 and row[0].endswith("[梗]") for row in banter)
-    assert not store.rows("""
-        SELECT 1 FROM memory_fts WHERE target_type = 'group_lore'
-        AND target_id IN (SELECT id FROM group_lore WHERE status = 'archived')
-    """)
+    assert all(len(row[0]) <= 56 and row[0].endswith("[梗]") for row in banter)
+    lore = store.rows("SELECT content FROM group_lore")
+    assert all(len(row[0]) <= 64 for row in lore)
+    # 归档的群共梗继续保留冷库索引，不因归档而丢失可检索性。
+    assert len(
+        store.rows("""
+            SELECT 1 FROM memory_fts WHERE target_type = 'group_lore'
+            AND target_id IN (SELECT id FROM group_lore WHERE status = 'archived')
+        """)
+    ) == 2
 
 
 @pytest_asyncio.fixture
@@ -388,6 +395,62 @@ async def test_baseline_core_participants_and_decay(running):
         assert item not in block
     assert all(text in block for text in ("中等4", "中等3", "精简2", "精简1"))
     assert "中等2" not in block and "精简4" not in block
+
+
+@pytest.mark.asyncio
+async def test_person_rename_syncs_display_name_fts_and_baseline(running):
+    store = running._runtime.store
+    with store.transaction() as db:
+        core_id = add_person(store, db, "a", "CORE", "常驻成都")
+        archived_id = add_person(store, db, "a", "BANTER", "爬山忘带鞋[梗]", status="archived")
+        forgotten_id = add_person(store, db, "a", "BANTER", "不该再出现的秘密", status="forgotten")
+        db.execute("DELETE FROM memory_fts WHERE target_type = 'person_memory' AND target_id = ?", (forgotten_id,))
+        store.insert(
+            db,
+            "person_candidates",
+            dict(
+                session_id=SID,
+                person_id="a",
+                person_name="昵称a",
+                kind="banter",
+                content="买错尺码",
+                tone_tag="joke",
+                source_compartment_id=1,
+                observed_at=timestamp_text(TS),
+                created_at=TS,
+            ),
+        )
+    store.upsert_embedding("person_memory", core_id, SID, "embed-v1", [1.0, 0.0, 0.0, 0.0])
+
+    renamed_msg = message("今天改名了", uid="a")
+    renamed_msg.message_info.user_info.user_cardname = "热狗新名"
+
+    # Baseline immediately prefers live cardname even before enqueue sync runs.
+    baseline = await running.build_baseline_injection(session_id=SID, anchor_message=renamed_msg)
+    assert len(baseline) == 1
+    assert "热狗新名 · 常驻成都" in baseline[0]
+
+    # Enqueue syncs person_memories (active + archived), pending candidates, and FTS without resurrecting forgotten rows or dropping embeddings.
+    await running.enqueue_message(renamed_msg)
+    names = {
+        row["id"]: row["person_name"]
+        for row in store.rows("SELECT id, person_name FROM person_memories WHERE session_id = ? AND person_id = 'a'", (SID,))
+    }
+    assert names == {core_id: "热狗新名", archived_id: "热狗新名", forgotten_id: "昵称a"}
+    cand_names = [row["person_name"] for row in store.rows("SELECT person_name FROM person_candidates WHERE person_id = 'a'")]
+    assert cand_names == ["热狗新名"]
+    fts_hits = store.search_fts(SID, "热狗新名", 5)
+    assert ("person_memory", core_id) in fts_hits
+    assert ("person_memory", archived_id) in fts_hits
+    assert ("person_memory", forgotten_id) not in fts_hits
+    assert store.get_stats(SID)["embeddings"] == 1
+
+    # Missing nickname/cardname must not overwrite real person_name with raw uid.
+    nameless_msg = message("无名消息", uid="a")
+    nameless_msg.message_info.user_info.user_cardname = ""
+    nameless_msg.message_info.user_info.user_nickname = ""
+    await running.enqueue_message(nameless_msg)
+    assert store.rows("SELECT person_name FROM person_memories WHERE id = ?", (core_id,))[0]["person_name"] == "热狗新名"
 
 
 @pytest.mark.asyncio
@@ -457,7 +520,7 @@ async def test_hybrid_recall_threshold_and_archives(running, monkeypatch, mode):
         assert any("夏天爬山" in doc for doc in docs)
         if mode != "embedding_error":
             assert any("烤地瓜" in doc for doc in docs)
-        return [0.63 if "冬天" in doc else 0.629 for doc in docs] if mode == "rerank" else None
+        return [0.72 if "冬天" in doc else 0.629 for doc in docs] if mode == "rerank" else None
 
     ranking = AsyncMock(side_effect=rank)
     monkeypatch.setattr(running._runtime.retriever.reranker, "rerank", ranking)
@@ -671,27 +734,12 @@ async def test_poison_window_drops_after_three_failures(cfg, monkeypatch, runnin
 async def test_host_wiring_routes_to_chat_memory_when_enabled(monkeypatch):
     from src.maisaka import builtin_tool
     from src.maisaka.memory import heuristic_injector as hi_module
-    from src.maisaka.memory import image_injector as img_module
     from src.maisaka.memory import person_profile as pp_module
     from src.maisaka.memory import chat_memory as cm_module
 
-    fake_cfg = SimpleNamespace(
-        chat_memory=SimpleNamespace(enabled=True),
-        a_memorix=SimpleNamespace(
-            plugin=SimpleNamespace(enabled=False),
-            image_memory=SimpleNamespace(enabled=True),
-            integration=SimpleNamespace(
-                enable_person_profile_injection=True,
-                heuristic_memory_recall_enabled=False,
-                heuristic_memory_recall_window_size=20,
-                enable_memory_query_tool=True,
-                enable_person_profile_query_tool=True,
-            ),
-        ),
-    )
+    fake_cfg = SimpleNamespace(chat_memory=SimpleNamespace(enabled=True, window_max_messages=20))
     monkeypatch.setattr(pp_module, "global_config", fake_cfg)
     monkeypatch.setattr(hi_module, "global_config", fake_cfg)
-    monkeypatch.setattr(img_module, "global_config", fake_cfg)
     monkeypatch.setattr(builtin_tool, "global_config", fake_cfg)
 
     baseline_mock = AsyncMock(return_value=[f"{CHAT_MEMORY_BASELINE_MARKER}\n昵称a · 成都"])
@@ -711,7 +759,6 @@ async def test_host_wiring_routes_to_chat_memory_when_enabled(monkeypatch):
         "get_existing_session_by_session_id",
         lambda sid: SimpleNamespace(session_id=sid, platform="qq", is_group_session=True, group_id="g1", user_id=""),
     )
-    monkeypatch.setattr(hi_module, "count_messages", lambda **kwargs: 5)
     monkeypatch.setattr(hi_module, "find_messages", lambda **kwargs: [anchor])
     injector = hi_module.HeuristicMemoryInjector()
     monkeypatch.setattr(injector, "_build_self_reply_history_section", lambda ctx: "")
@@ -719,10 +766,9 @@ async def test_host_wiring_routes_to_chat_memory_when_enabled(monkeypatch):
     assert "爬山忘带鞋" in recall_msg
     recall_mock.assert_awaited_once()
 
-    assert await img_module.image_memory_injector.build_injection_message(session_id=SID, source_messages=[anchor]) == ""
-    assert not builtin_tool._get_query_memory_tool_spec().enabled
-    assert not builtin_tool._get_query_person_profile_tool_spec().enabled
-    assert not builtin_tool._get_query_image_memory_tool_spec().enabled
+    assert builtin_tool._get_query_memory_tool_spec().enabled
+    assert builtin_tool._get_query_person_profile_tool_spec().enabled
+    assert builtin_tool._get_manage_memory_tool_spec().enabled
 
 
 @pytest.mark.asyncio
@@ -826,3 +872,943 @@ async def test_backfill_fills_history_even_after_recent_realtime_window(tmp_path
     stats = store.get_stats(SID)
     assert stats["compartments"] == 3
     assert stats["embeddings"] == 3
+
+
+def test_common_tools_are_registered_as_visible() -> None:
+    from src.maisaka import builtin_tool
+
+    entries = {entry.name: entry for entry in builtin_tool.BUILTIN_TOOL_ENTRIES}
+    assert entries["query_chat_history"].visibility == "visible"
+    assert entries["view_forward_message"].visibility == "visible"
+    assert entries["query_memory"].visibility == "visible"
+    assert entries["query_person_profile"].visibility == "visible"
+    assert entries["manage_memory"].visibility == "visible"
+
+
+@pytest.mark.asyncio
+async def test_chat_memory_query_memory_and_person_profile_tools(cfg, monkeypatch, store):
+    from src.core.tooling import ToolExecutionResult, ToolInvocation
+    from src.maisaka.builtin_tool import query_memory as qm_module
+    from src.maisaka.builtin_tool import query_person_profile as qp_module
+    from src.maisaka.memory.chat_memory.service import ChatMemoryService, _Runtime
+
+    service = ChatMemoryService()
+    runtime_obj = _Runtime(store, cfg)
+    service._runtime = runtime_obj
+    try:
+        with store.transaction() as db:
+            comp_id = store.insert(
+                db,
+                "compartments",
+                dict(
+                    session_id=SID,
+                    seq=1,
+                    start_ts=timestamp_text(TS - 3600),
+                    end_ts=timestamp_text(TS),
+                    participants_json='{"u1": "蛋白", "u2": "夜星"}',
+                    title="羽毛球约球",
+                    p1="蛋白和夜星约了周六去奥体中心打羽毛球",
+                    p2="约周六奥体打球",
+                    p4="约打球",
+                    importance=70,
+                    msg_count=20,
+                    created_at=TS,
+                ),
+            )
+            store._write_fts(db, "compartment", comp_id, SID, "羽毛球约球 蛋白和夜星约了周六去奥体中心打羽毛球")
+            pm_core_id = store.insert(
+                db,
+                "person_memories",
+                dict(
+                    session_id=SID,
+                    person_id="u1",
+                    person_name="蛋白",
+                    category="CORE",
+                    content="蛋白常驻成都，喜欢打羽毛球",
+                    importance=80,
+                    seen_count=3,
+                    status="active",
+                    first_seen_at=timestamp_text(TS - 7200),
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                    provenance_json="[]",
+                ),
+            )
+            store._write_fts(db, "person_memory", pm_core_id, SID, "蛋白 蛋白常驻成都，喜欢打羽毛球")
+            pm_banter_id = store.insert(
+                db,
+                "person_memories",
+                dict(
+                    session_id=SID,
+                    person_id="u1",
+                    person_name="蛋白",
+                    category="BANTER",
+                    content="蛋白上周打球忘带球拍被群友狂笑",
+                    importance=65,
+                    seen_count=2,
+                    status="active",
+                    first_seen_at=timestamp_text(TS - 3600),
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                    provenance_json="[]",
+                ),
+            )
+            store._write_fts(db, "person_memory", pm_banter_id, SID, "蛋白 蛋白上周打球忘带球拍被群友狂笑")
+            lore_id = store.insert(
+                db,
+                "group_lore",
+                dict(
+                    session_id=SID,
+                    title="空手羽神",
+                    content="群里管打球忘带拍叫空手羽神",
+                    importance=75,
+                    seen_count=4,
+                    status="active",
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                ),
+            )
+            store._write_fts(db, "group_lore", lore_id, SID, "空手羽神 群里管打球忘带拍叫空手羽神")
+
+        set_embeddings(monkeypatch)
+        monkeypatch.setattr(qm_module, "chat_memory_service", service)
+        monkeypatch.setattr(qp_module, "chat_memory_service", service)
+
+        tool_ctx = SimpleNamespace(
+            runtime=SimpleNamespace(session_id=SID, log_prefix="[test]"),
+            build_success_result=lambda name, content, structured_content=None, metadata=None: ToolExecutionResult(
+                tool_name=name,
+                success=True,
+                content=content,
+                structured_content=structured_content,
+                metadata=metadata or {},
+            ),
+            build_failure_result=lambda name, error, structured_content=None: ToolExecutionResult(
+                tool_name=name,
+                success=False,
+                content=error,
+                error_message=error,
+                structured_content=structured_content,
+            ),
+        )
+
+        # 1. Semantic/FTS search with person filter
+        res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_memory", arguments={"query": "羽毛球", "person_name": "蛋白"}),
+        )
+        assert res.success is True
+        assert "羽毛球" in res.content
+        assert res.metadata.get("replyer_memory_reference")
+
+        # 2. Group lore browse without query
+        lore_res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_memory", arguments={"target_type": "group_lore"}),
+        )
+        assert lore_res.success is True
+        assert "空手羽神" in lore_res.content
+
+        # 3. Time-range compartment browse
+        day_str = datetime.fromtimestamp(TS).strftime("%Y/%m/%d")
+        time_res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="query_memory",
+                arguments={"mode": "time", "time_start": day_str, "time_end": day_str},
+            ),
+        )
+        assert time_res.success is True
+        assert "羽毛球约球" in time_res.content
+
+        # 4. Person filter miss falls back to full-session query
+        fb_res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_memory", arguments={"query": "空手羽神", "person_name": "不存在的人"}),
+        )
+        assert fb_res.success is True
+        assert fb_res.structured_content["fallback_applied"] is True
+        assert "空手羽神" in fb_res.content
+
+        # 5. Person profile lookup
+        prof_res = await qp_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_person_profile", arguments={"person_name": "蛋白"}),
+        )
+        assert prof_res.success is True
+        assert "核心背景 CORE" in prof_res.content
+        assert "常驻成都" in prof_res.content
+        assert "忘带球拍" in prof_res.content
+
+        # 6. Unknown person profile returns graceful empty result
+        miss_res = await qp_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_person_profile", arguments={"person_name": "查无此人"}),
+        )
+        assert miss_res.success is True
+        assert miss_res.structured_content["found"] is False
+
+        # 7. Browse with person_name & target_type="all" covers person_memory + compartment
+        browse_all = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(tool_name="query_memory", arguments={"person_name": "蛋白", "limit": 6}),
+        )
+        assert browse_all.success is True
+        hit_types = {h["target_type"] for h in browse_all.structured_content["hits"]}
+        assert {"person_memory", "compartment"}.issubset(hit_types)
+
+        # 8. Date filtering is applied in SQL before LIMIT (older matching memory not truncated by newer ones)
+        old_ts = TS - 10 * 86400
+        with store.transaction() as db:
+            old_id = store.insert(
+                db,
+                "person_memories",
+                dict(
+                    session_id=SID,
+                    person_id="u1",
+                    person_name="蛋白",
+                    category="BANTER",
+                    content="蛋白十天前立flag早起跑步",
+                    importance=40,
+                    seen_count=1,
+                    status="active",
+                    first_seen_at=timestamp_text(old_ts),
+                    last_seen_at=timestamp_text(old_ts),
+                    updated_at=timestamp_text(old_ts),
+                    provenance_json="[]",
+                ),
+            )
+            for idx in range(25):
+                store.insert(
+                    db,
+                    "person_memories",
+                    dict(
+                        session_id=SID,
+                        person_id="u1",
+                        person_name="蛋白",
+                        category="BANTER",
+                        content=f"蛋白近期水群记录{idx}",
+                        importance=90,
+                        seen_count=5,
+                        status="active",
+                        first_seen_at=timestamp_text(TS),
+                        last_seen_at=timestamp_text(TS),
+                        updated_at=timestamp_text(TS),
+                        provenance_json="[]",
+                    ),
+                )
+        old_day = datetime.fromtimestamp(old_ts).strftime("%Y/%m/%d")
+        old_res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="query_memory",
+                arguments={
+                    "target_type": "person_memory",
+                    "person_name": "蛋白",
+                    "time_start": old_day,
+                    "time_end": old_day,
+                },
+            ),
+        )
+        assert old_res.success is True
+        assert any(h["id"] == old_id for h in old_res.structured_content["hits"])
+
+        # 9. Supplemented person memory gets real vector score in vector-only mode
+        store.upsert_embedding("person_memory", pm_core_id, SID, "test-embed", [1.0, 0.0, 0.0, 0.0])
+        store.upsert_embedding("group_lore", lore_id, SID, "test-embed", [1.0, 0.0, 0.0, 0.0])
+        monkeypatch.setattr(runtime_obj.cfg.rerank, "enabled", False)
+        monkeypatch.setattr(
+            store,
+            "search_vector",
+            lambda sid, model_id, vec, lim: {("group_lore", lore_id): 0.99},
+        )
+        monkeypatch.setattr(
+            runtime_obj.retriever,
+            "_embed_query",
+            AsyncMock(return_value=("test-embed", [1.0, 0.0, 0.0, 0.0])),
+        )
+        vec_res = await qm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="query_memory",
+                arguments={"query": "完全不命中fts的词xyz", "person_name": "蛋白"},
+            ),
+        )
+        assert vec_res.success is True
+        assert any(h["id"] == pm_core_id for h in vec_res.structured_content["hits"])
+    finally:
+        await runtime_obj.close()
+
+
+@pytest.mark.asyncio
+async def test_chat_memory_manage_memory_correct_forget_and_isolation(cfg, monkeypatch, store):
+    from src.core.tooling import ToolExecutionResult, ToolInvocation
+    from src.maisaka.builtin_tool import manage_memory as mm_module
+    from src.maisaka.memory.chat_memory.admin import ChatMemoryAdmin
+    from src.maisaka.memory.chat_memory.service import ChatMemoryService, _Runtime
+
+    service = ChatMemoryService()
+    runtime_obj = _Runtime(store, cfg)
+    service._runtime = runtime_obj
+    try:
+        with store.transaction() as db:
+            comp_id = store.insert(
+                db,
+                "compartments",
+                dict(
+                    session_id=SID,
+                    seq=1,
+                    start_ts=timestamp_text(TS - 1200),
+                    end_ts=timestamp_text(TS),
+                    participants_json='{"u1": "蛋白"}',
+                    title="误记片段",
+                    p1="蛋白买了显卡5090",
+                    p2="买了5090",
+                    p4="买显卡",
+                    importance=60,
+                    msg_count=10,
+                    created_at=TS,
+                ),
+            )
+            store._write_fts(db, "compartment", comp_id, SID, "误记片段 蛋白买了显卡5090")
+            pm_id = store.insert(
+                db,
+                "person_memories",
+                dict(
+                    session_id=SID,
+                    person_id="u1",
+                    person_name="蛋白",
+                    category="CORE",
+                    content="蛋白常驻上海",
+                    importance=80,
+                    seen_count=2,
+                    status="active",
+                    first_seen_at=timestamp_text(TS - 3600),
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                    provenance_json="[]",
+                ),
+            )
+            store._write_fts(db, "person_memory", pm_id, SID, "蛋白 蛋白常驻上海")
+            other_pm_id = store.insert(
+                db,
+                "person_memories",
+                dict(
+                    session_id="other-session",
+                    person_id="u9",
+                    person_name="路人",
+                    category="CORE",
+                    content="路人常驻北京",
+                    importance=80,
+                    seen_count=1,
+                    status="active",
+                    first_seen_at=timestamp_text(TS),
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                    provenance_json="[]",
+                ),
+            )
+            lore_id = store.insert(
+                db,
+                "group_lore",
+                dict(
+                    session_id=SID,
+                    title="旧群梗",
+                    content="群里误以为周二维护",
+                    importance=70,
+                    seen_count=2,
+                    status="active",
+                    last_seen_at=timestamp_text(TS),
+                    updated_at=timestamp_text(TS),
+                ),
+            )
+            store._write_fts(db, "group_lore", lore_id, SID, "旧群梗 群里误以为周二维护")
+
+        set_embeddings(monkeypatch)
+        monkeypatch.setattr(mm_module, "global_config", SimpleNamespace(chat_memory=SimpleNamespace(enabled=True)))
+        monkeypatch.setattr(mm_module, "chat_memory_service", service)
+
+        tool_ctx = SimpleNamespace(
+            runtime=SimpleNamespace(session_id=SID, log_prefix="[test]"),
+            build_success_result=lambda name, content, structured_content=None, metadata=None: ToolExecutionResult(
+                tool_name=name,
+                success=True,
+                content=content,
+                structured_content=structured_content,
+                metadata=metadata or {},
+            ),
+            build_failure_result=lambda name, error, structured_content=None: ToolExecutionResult(
+                tool_name=name,
+                success=False,
+                content=error,
+                error_message=error,
+                structured_content=structured_content,
+            ),
+        )
+
+        # 1. Correct person_memory -> FTS & profile reflect new content
+        c_pm = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={
+                    "action": "correct",
+                    "target_type": "person_memory",
+                    "memory_id": pm_id,
+                    "new_content": "蛋白常驻成都",
+                    "reason": "本人纠正城市",
+                },
+            ),
+        )
+        assert c_pm.success is True
+        assert "蛋白常驻成都" in c_pm.content
+        prof = await service.query_person_profile(SID, person_name="蛋白")
+        assert prof["people"][0]["core"] == ["蛋白常驻成都"]
+
+        # 2. Correct compartment -> p1/p2/p4 and title updated
+        c_comp = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={
+                    "action": "correct",
+                    "target_type": "compartment",
+                    "memory_id": comp_id,
+                    "new_title": "显卡讨论",
+                    "new_content": "蛋白只是云评5090并没有买",
+                },
+            ),
+        )
+        assert c_comp.success is True
+        comp_row = store.rows("SELECT title, p1, p2, p4 FROM compartments WHERE id = ?", (comp_id,))[0]
+        assert comp_row["title"] == "显卡讨论"
+        assert comp_row["p1"] == "蛋白只是云评5090并没有买"
+        assert comp_row["p2"] == "蛋白只是云评5090并没有买"
+
+        # 3. Cross-session isolation blocks editing/forgetting another session's memory
+        cross_res = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={"action": "forget", "target_type": "person_memory", "memory_id": other_pm_id},
+            ),
+        )
+        assert cross_res.success is False
+        assert store.rows("SELECT status FROM person_memories WHERE id = ?", (other_pm_id,))[0]["status"] == "active"
+
+        # 4. Soft-forget person_memory removes it from FTS, embeddings, profile, and search
+        f_pm = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={"action": "forget", "target_type": "person_memory", "memory_id": pm_id},
+            ),
+        )
+        assert f_pm.success is True
+        assert store.rows("SELECT status FROM person_memories WHERE id = ?", (pm_id,))[0]["status"] == "forgotten"
+        assert store.rows("SELECT 1 FROM memory_fts WHERE target_type='person_memory' AND target_id=?", (pm_id,)) == []
+        assert (await service.query_person_profile(SID, person_name="蛋白"))["found"] is False
+        admin = ChatMemoryAdmin(store)
+        default_items, _ = admin.person_memories(SID, None, None, None, "", 1, 20)
+        assert all(item["id"] != pm_id for item in default_items)
+        forgotten_items, _ = admin.person_memories(SID, None, None, "forgotten", "", 1, 20)
+        assert any(item["id"] == pm_id for item in forgotten_items)
+
+        # 5. Restoring forgotten person_memory via ChatMemoryAdmin rebuilds FTS
+        restore_mut = admin.set_status("person_memory", pm_id, "active")
+        assert len(restore_mut.items) == 1
+        assert store.rows("SELECT 1 FROM memory_fts WHERE target_type='person_memory' AND target_id=?", (pm_id,))
+
+        # 6. Soft-forget group_lore & hard-forget compartment (dropping linked pending candidates)
+        with store.transaction() as db:
+            pc_id = store.insert(
+                db,
+                "person_candidates",
+                dict(
+                    session_id=SID,
+                    person_id="u1",
+                    person_name="蛋白",
+                    kind="banter",
+                    content="蛋白买了5090",
+                    tone_tag="fact",
+                    source_compartment_id=comp_id,
+                    observed_at=timestamp_text(TS),
+                    status="pending",
+                    created_at=TS,
+                ),
+            )
+            lc_id = store.insert(
+                db,
+                "lore_candidates",
+                dict(
+                    session_id=SID,
+                    title="误记梗",
+                    content="来自误记片段的候选梗",
+                    importance=60,
+                    source_compartment_id=comp_id,
+                    observed_at=timestamp_text(TS),
+                    status="pending",
+                    created_at=TS,
+                ),
+            )
+
+        # Reject float memory_id instead of silently truncating
+        bad_id_res = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={"action": "forget", "target_type": "group_lore", "memory_id": float(lore_id) + 0.9},
+            ),
+        )
+        assert bad_id_res.success is False
+        assert store.rows("SELECT status FROM group_lore WHERE id = ?", (lore_id,))[0]["status"] == "active"
+
+        f_lore = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={"action": "forget", "target_type": "group_lore", "memory_id": lore_id},
+            ),
+        )
+        assert f_lore.success is True
+        assert store.rows("SELECT status FROM group_lore WHERE id = ?", (lore_id,))[0]["status"] == "forgotten"
+
+        f_comp = await mm_module.handle_tool(
+            tool_ctx,
+            ToolInvocation(
+                tool_name="manage_memory",
+                arguments={"action": "forget", "target_type": "compartment", "memory_id": comp_id},
+            ),
+        )
+        assert f_comp.success is True
+        assert store.rows("SELECT 1 FROM compartments WHERE id = ?", (comp_id,)) == []
+        assert store.rows("SELECT status FROM person_candidates WHERE id = ?", (pc_id,))[0]["status"] == "dropped"
+        assert store.rows("SELECT status FROM lore_candidates WHERE id = ?", (lc_id,))[0]["status"] == "dropped"
+    finally:
+        await runtime_obj.close()
+
+
+@pytest.mark.asyncio
+async def test_dream_failure_exponential_backoff(running, monkeypatch):
+    from src.maisaka.memory.chat_memory import service as service_module
+
+    runtime = running._runtime
+    now = 1000.0
+    monkeypatch.setattr(service_module.time, "monotonic", lambda: now)
+
+    async def boom(self, session_id):
+        raise ValueError("bad json payload")
+
+    monkeypatch.setattr(service_module.Dreamer, "run", boom)
+    expected_delays = [30, 60, 120, 240, 300, 300]
+    for expected in expected_delays:
+        res = await runtime._start_dream(SID)
+        assert res == {"failed": 1}
+        assert runtime.retry_after[SID] == pytest.approx(now + expected)
+
+    async def ok(self, session_id):
+        return {"added": 0}
+
+    monkeypatch.setattr(service_module.Dreamer, "run", ok)
+    assert await runtime._start_dream(SID) == {"added": 0}
+    assert SID not in runtime.dream_failures
+    assert SID not in runtime.retry_after
+
+
+def test_admin_enforces_caps_on_create_and_restore(store):
+    from src.maisaka.memory.chat_memory.admin import ChatMemoryAdmin
+
+    admin = ChatMemoryAdmin(store, caps=(2, 2, 1))
+    m1 = admin.create(
+        "person_memory",
+        {"session_id": SID, "person_id": "a", "person_name": "甲", "category": "CORE", "content": "一条", "importance": 60},
+    )
+    m2 = admin.create(
+        "person_memory",
+        {"session_id": SID, "person_id": "a", "person_name": "甲", "category": "CORE", "content": "二条", "importance": 70},
+    )
+    m3 = admin.create(
+        "person_memory",
+        {"session_id": SID, "person_id": "a", "person_name": "甲", "category": "CORE", "content": "三条", "importance": 90},
+    )
+    assert m3.row["status"] == "active"
+    statuses = {
+        row["id"]: row["status"]
+        for row in store.rows("SELECT id, status FROM person_memories WHERE session_id = ? AND person_id = 'a'", (SID,))
+    }
+    assert statuses == {m1.row["id"]: "archived", m2.row["id"]: "active", m3.row["id"]: "active"}
+
+    # Low-importance lore archived by cap=1 still keeps cold-archive indexing for future recall.
+    l1 = admin.create("group_lore", {"session_id": SID, "title": "高分梗", "content": "内容1", "importance": 90})
+    l2 = admin.create("group_lore", {"session_id": SID, "title": "低分梗", "content": "内容2", "importance": 40})
+    assert l1.row["status"] == "active"
+    assert l2.row["status"] == "archived"
+    assert l2.items == [(("group_lore", l2.row["id"]), "低分梗 内容2")]
+    restored = admin.set_status("group_lore", l2.row["id"], "active")
+    assert restored.row["status"] == "archived"
+    assert restored.items == []
+
+
+def test_decay_eviction_and_passive_fade(store):
+    from datetime import timezone
+
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+
+    def iso(days_ago: int) -> str:
+        return (now - timedelta(days=days_ago)).isoformat(timespec="microseconds")
+
+    with store.transaction() as db:
+        # BANTER cap=2: stale one-off (imp=70, 50d) loses to fresh (imp=60, 1d) and classic (imp=70, seen=6, 50d).
+        stale_banter = store.insert(
+            db,
+            "person_memories",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "甲", "category": "BANTER",
+                "content": "旧一次性梗", "importance": 70, "seen_count": 1, "status": "active",
+                "first_seen_at": iso(50), "last_seen_at": iso(50), "updated_at": iso(50),
+            },
+        )
+        classic_banter = store.insert(
+            db,
+            "person_memories",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "甲", "category": "BANTER",
+                "content": "高频经典梗", "importance": 70, "seen_count": 6, "status": "active",
+                "first_seen_at": iso(90), "last_seen_at": iso(50), "updated_at": iso(50),
+            },
+        )
+        fresh_banter = store.insert(
+            db,
+            "person_memories",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "甲", "category": "BANTER",
+                "content": "昨天的新梗", "importance": 60, "seen_count": 1, "status": "active",
+                "first_seen_at": iso(1), "last_seen_at": iso(1), "updated_at": iso(1),
+            },
+        )
+        # CORE decays very slowly: 180-day imp=80 still beats fresh imp=60, and never passively fades under cap.
+        old_core = store.insert(
+            db,
+            "person_memories",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "甲", "category": "CORE",
+                "content": "长期居住地", "importance": 80, "seen_count": 1, "status": "active",
+                "first_seen_at": iso(180), "last_seen_at": iso(180), "updated_at": iso(180),
+            },
+        )
+        weak_core = store.insert(
+            db,
+            "person_memories",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "甲", "category": "CORE",
+                "content": "次要背景", "importance": 60, "seen_count": 1, "status": "active",
+                "first_seen_at": iso(1), "last_seen_at": iso(1), "updated_at": iso(1),
+            },
+        )
+        # group_lore passive fade under cap=10: 120-day imp=60 (score 18 < 25) fades while 1d imp=65 stays active.
+        faded_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "古早群梗", "content": "四个月前的一句玩笑",
+                "importance": 60, "seen_count": 1, "status": "active",
+                "last_seen_at": iso(120), "updated_at": iso(120),
+            },
+        )
+        recent_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "近期群梗", "content": "昨天的新共梗",
+                "importance": 65, "seen_count": 1, "status": "active",
+                "last_seen_at": iso(1), "updated_at": iso(1),
+            },
+        )
+        store._write_fts(db, "group_lore", faded_lore, SID, "古早群梗 四个月前的一句玩笑")
+        archived = store.enforce_caps(db, SID, core=1, banter=2, lore=10, now=now)
+
+    assert archived == 3
+    p_status = {row["id"]: row["status"] for row in store.rows("SELECT id, status FROM person_memories")}
+    assert p_status == {
+        stale_banter: "archived",
+        classic_banter: "active",
+        fresh_banter: "active",
+        old_core: "active",
+        weak_core: "archived",
+    }
+    l_status = {row["id"]: row["status"] for row in store.rows("SELECT id, status FROM group_lore")}
+    assert l_status == {faded_lore: "archived", recent_lore: "active"}
+    assert store.search_fts(SID, "古早群梗", 5) == [("group_lore", faded_lore)]
+
+    # Hibernating session without explicit `now` uses its own latest timestamp so memories do not rot.
+    idle_sid = "idle-group"
+    with store.transaction() as db:
+        idle_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": idle_sid, "title": "休眠群梗", "content": "半年前聊过的梗",
+                "importance": 55, "seen_count": 1, "status": "active",
+                "last_seen_at": iso(180), "updated_at": iso(180),
+            },
+        )
+        assert store.enforce_caps(db, idle_sid, core=6, banter=12, lore=24) == 0
+    assert store.rows("SELECT status FROM group_lore WHERE id = ?", (idle_lore,))[0][0] == "active"
+
+
+@pytest.mark.asyncio
+async def test_tiered_recall_compartment_decay_and_reactivation(running, monkeypatch):
+    from datetime import timezone
+
+    store = running._runtime.store
+    running._runtime.cfg.max_group_lore = 1
+    now = datetime.now(timezone.utc)
+
+    def iso(days_ago: int) -> str:
+        return (now - timedelta(days=days_ago)).isoformat(timespec="microseconds")
+
+    with store.transaction() as db:
+        active_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "旧活跃梗", "content": "两个月前的奶茶梗",
+                "importance": 65, "seen_count": 1, "status": "active",
+                "last_seen_at": iso(50), "updated_at": iso(50),
+            },
+        )
+        archived_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "烧烤老梗", "content": "陈烧烤其实没有烧烤",
+                "importance": 70, "seen_count": 1, "status": "archived",
+                "last_seen_at": iso(70), "updated_at": iso(70),
+            },
+        )
+        old_comp = store.insert(
+            db,
+            "compartments",
+            {
+                "session_id": SID, "seq": 1, "start_ts": iso(95), "end_ts": iso(95),
+                "participants_json": "{}", "title": "三个月前闲聊烧烤",
+                "p1": "大家随口提了一嘴烧烤", "p2": "随口提烧烤", "p4": "提烧烤",
+                "importance": 50, "msg_count": 10, "created_at": time.time() - 95 * 86400,
+            },
+        )
+        fresh_comp = store.insert(
+            db,
+            "compartments",
+            {
+                "session_id": SID, "seq": 2, "start_ts": iso(2), "end_ts": iso(2),
+                "participants_json": "{}", "title": "前天约烧烤",
+                "p1": "大家前天商量周末去吃烧烤", "p2": "商量周末吃烧烤", "p4": "约烧烤",
+                "importance": 50, "msg_count": 10, "created_at": time.time() - 2 * 86400,
+            },
+        )
+    for target_type, row_id, text in [
+        ("group_lore", active_lore, "旧活跃梗 两个月前的奶茶梗"),
+        ("group_lore", archived_lore, "烧烤老梗 陈烧烤其实没有烧烤"),
+        ("compartment", old_comp, "三个月前闲聊烧烤 大家随口提了一嘴烧烤"),
+        ("compartment", fresh_comp, "前天约烧烤 大家前天商量周末去吃烧烤"),
+    ]:
+        store.upsert_fts(target_type, row_id, SID, text)
+        store.upsert_embedding(target_type, row_id, SID, "test-model", [1.0, 0.0])
+
+    set_embeddings(monkeypatch)
+
+    # 1) Tiered thresholds + compartment age penalty:
+    # archived_lore=0.71 (<0.72) filtered, old_comp=0.66 (-0.06 -> 0.60 < 0.63) filtered, fresh_comp=0.66 passes.
+    async def rank_mid(query, docs):
+        scores = []
+        for doc in docs:
+            if "陈烧烤" in doc:
+                scores.append(0.71)
+            elif "随口提了一嘴" in doc:
+                scores.append(0.66)
+            elif "前天商量" in doc:
+                scores.append(0.66)
+            else:
+                scores.append(0.40)
+        return scores
+
+    monkeypatch.setattr(running._runtime.retriever.reranker, "rerank", rank_mid)
+    preview_mid = await running.recall_preview(SID, "周末去吃陈烧烤")
+    assert "陈烧烤" not in preview_mid["injection"]
+    assert "随口提了一嘴" not in preview_mid["injection"]
+    assert "前天商量周末去吃烧烤" in preview_mid["injection"]
+
+    # 2) Preview with high score (0.85) recalls [过往群梗] but MUST NOT mutate DB status.
+    async def rank_high(query, docs):
+        return [0.85 if "陈烧烤" in doc else 0.40 for doc in docs]
+
+    monkeypatch.setattr(running._runtime.retriever.reranker, "rerank", rank_high)
+    preview_high = await running.recall_preview(SID, "陈烧烤真的没有烧烤吗")
+    assert "[过往群梗] 烧烤老梗 · 陈烧烤其实没有烧烤" in preview_high["injection"]
+    assert store.rows("SELECT status, seen_count FROM group_lore WHERE id = ?", (archived_lore,))[0][0] == "archived"
+
+    # 3) Live recall with high score (0.85 >= 0.78) reactivates archived_lore and rotates stale active_lore out (cap=1).
+    anchor = message("陈烧烤真的没有烧烤吗")
+    recalled = await running.build_recall_injection(session_id=SID, anchor_message=anchor)
+    assert "[过往群梗] 烧烤老梗 · 陈烧烤其实没有烧烤" in recalled
+    rows = {
+        row["id"]: (row["status"], row["seen_count"])
+        for row in store.rows("SELECT id, status, seen_count FROM group_lore")
+    }
+    assert rows[archived_lore] == ("active", 2)
+    assert rows[active_lore][0] == "archived"
+
+
+@pytest.mark.asyncio
+async def test_dreamer_reactivates_matched_archived_memory(store, cfg, monkeypatch):
+    set_embeddings(monkeypatch)
+    with store.transaction() as db:
+        archived_person = add_person(store, db, "a", "BANTER", "忘带登山鞋被嘲笑[梗]", status="archived")
+        unrelated_person = add_person(store, db, "a", "BANTER", "半夜吃螺蛳粉[梗]", status="archived")
+        archived_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "陈烧烤梗", "content": "陈烧烤其实没有烧烤",
+                "importance": 70, "seen_count": 2, "status": "archived",
+                "last_seen_at": "2026-01-01", "updated_at": "2026-01-01",
+            },
+        )
+        unrelated_lore = store.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "奶茶梗", "content": "摇奶茶要手摇",
+                "importance": 70, "seen_count": 1, "status": "archived",
+                "last_seen_at": "2026-01-01", "updated_at": "2026-01-01",
+            },
+        )
+    store.upsert_fts("person_memory", archived_person, SID, "昵称a 忘带登山鞋被嘲笑[梗]")
+    store.upsert_fts("person_memory", unrelated_person, SID, "昵称a 半夜吃螺蛳粉[梗]")
+    store.upsert_fts("group_lore", archived_lore, SID, "陈烧烤梗 陈烧烤其实没有烧烤")
+    store.upsert_fts("group_lore", unrelated_lore, SID, "奶茶梗 摇奶茶要手摇")
+
+    with store.transaction() as db:
+        p_cand = store.insert(
+            db,
+            "person_candidates",
+            {
+                "session_id": SID, "person_id": "a", "person_name": "昵称a", "kind": "banter",
+                "content": "又一次忘带登山鞋", "tone_tag": "joke", "source_compartment_id": 10,
+                "observed_at": timestamp_text(TS + 100), "created_at": TS + 100,
+            },
+        )
+        l_cand = store.insert(
+            db,
+            "lore_candidates",
+            {
+                "session_id": SID, "title": "陈烧烤", "content": "群里又在玩陈烧烤没有烧烤的梗",
+                "importance": 75, "source_compartment_id": 10,
+                "observed_at": timestamp_text(TS + 100), "created_at": TS + 100,
+            },
+        )
+
+    seen_existing_ids: dict[str, set[int]] = {}
+
+    def plan(args):
+        payload = args[3]
+        if "person_id" in payload["candidates"][0]:
+            seen_existing_ids["person"] = {row["id"] for row in payload["existing"]}
+            return {"operations": [{"action": "KEEP", "target_id": archived_person, "candidate_ids": [p_cand]}]}
+        seen_existing_ids["lore"] = {row["id"] for row in payload["existing"]}
+        return {
+            "operations": [
+                {
+                    "action": "UPDATE",
+                    "target_id": archived_lore,
+                    "candidate_ids": [l_cand],
+                    "title": "陈烧烤梗",
+                    "content": "陈烧烤其实没有烧烤，群里反复玩梗",
+                    "importance": 78,
+                }
+            ]
+        }
+
+    set_llm(monkeypatch, plan)
+    stats = await Dreamer(store, cfg).run(SID)
+    assert stats["kept"] == 1 and stats["updated"] == 1 and stats["added"] == 0
+    # Only FTS-matched archived rows were passed to Dreamer; unrelated archived rows were omitted to save tokens.
+    assert seen_existing_ids["person"] == {archived_person}
+    assert seen_existing_ids["lore"] == {archived_lore}
+    p_row = store.rows("SELECT status, seen_count FROM person_memories WHERE id = ?", (archived_person,))[0]
+    assert (p_row["status"], p_row["seen_count"]) == ("active", 2)
+    l_row = store.rows("SELECT status, seen_count, content FROM group_lore WHERE id = ?", (archived_lore,))[0]
+    assert (l_row["status"], l_row["seen_count"]) == ("active", 3)
+    assert "反复玩梗" in l_row["content"]
+
+
+@pytest.mark.asyncio
+async def test_codex_review_edge_cases_fts_backfill_and_concurrent_reactivation(tmp_path, cfg, monkeypatch):
+    from datetime import timezone
+
+    db_path = tmp_path / "legacy.db"
+    legacy = ChatMemoryStore(db_path)
+    with legacy.transaction() as db:
+        lore_id = legacy.insert(
+            db,
+            "group_lore",
+            {
+                "session_id": SID, "title": "旧版归档群梗", "content": "旧版归档时删除了FTS索引",
+                "importance": 70, "seen_count": 1, "status": "archived",
+                "last_seen_at": "2026-01-01", "updated_at": "2026-01-01",
+            },
+        )
+        # Flood 20 active compartments with the same keyword to verify SQL-level filtering before LIMIT.
+        for idx in range(20):
+            cid = legacy.insert(
+                db,
+                "compartments",
+                {
+                    "session_id": SID, "seq": idx + 1, "start_ts": "2026-02-01", "end_ts": "2026-02-01",
+                    "participants_json": "{}", "title": f"旧版归档群梗讨论{idx}",
+                    "p1": "大家聊旧版归档群梗", "p2": "聊群梗", "p4": "群梗",
+                    "importance": 50, "msg_count": 5, "created_at": TS + idx,
+                },
+            )
+            legacy._write_fts(db, "compartment", cid, SID, f"旧版归档群梗讨论{idx} 大家聊旧版归档群梗")
+    # Simulate legacy DB where archived group_lore has no FTS row yet.
+    assert not legacy.rows("SELECT 1 FROM memory_fts WHERE target_type='group_lore' AND target_id=?", (lore_id,))
+    legacy.close()
+
+    # Reopening automatically backfills missing FTS idempotently.
+    reopened = ChatMemoryStore(db_path)
+    try:
+        assert len(reopened.rows("SELECT 1 FROM memory_fts WHERE target_type='group_lore' AND target_id=?", (lore_id,))) == 1
+        hits = reopened.search_archived_fts(SID, "group_lore", "旧版归档群梗", 3)
+        assert [row["id"] for row in hits] == [lore_id]
+
+        # Concurrent live reactivation during Dreamer LLM call must not lose seen_count or roll back last_seen_at.
+        set_embeddings(monkeypatch)
+        with reopened.transaction() as db:
+            cand_id = reopened.insert(
+                db,
+                "lore_candidates",
+                {
+                    "session_id": SID, "title": "旧版归档群梗", "content": "又提到了旧版归档群梗",
+                    "importance": 75, "source_compartment_id": 1,
+                    "observed_at": "2026-02-10T00:00:00+00:00", "created_at": TS + 100,
+                },
+            )
+
+        live_ts = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+
+        def plan_with_concurrent_reactivation(_args):
+            # Simulate live recall reactivating lore_id while Dreamer waits for LLM response.
+            reopened.reactivate_memories(SID, [("group_lore", lore_id)], 6, 12, 24, now=live_ts)
+            return {"operations": [{"action": "KEEP", "target_id": lore_id, "candidate_ids": [cand_id]}]}
+
+        set_llm(monkeypatch, plan_with_concurrent_reactivation)
+        stats = await Dreamer(reopened, cfg).run(SID)
+        assert stats["kept"] == 1
+        row = reopened.rows("SELECT status, seen_count, last_seen_at FROM group_lore WHERE id = ?", (lore_id,))[0]
+        assert row["status"] == "active"
+        # 1 initial + 1 live reactivation + 1 Dreamer candidate = 3 (not overwritten back to 2)
+        assert row["seen_count"] == 3
+        assert row["last_seen_at"] == live_ts.isoformat(timespec="microseconds")
+    finally:
+        reopened.close()

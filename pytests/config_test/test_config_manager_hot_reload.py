@@ -140,7 +140,7 @@ async def test_stop_file_watcher_cleans_state():
 def test_section_matches_by_dotted_prefix():
     assert ConfigManager._section_matches("chat", "chat.reply_timing")
     assert ConfigManager._section_matches("chat.reply_timing", "chat")
-    assert ConfigManager._section_matches("a_memorix", "a_memorix")
+    assert ConfigManager._section_matches("chat_memory", "chat_memory")
     assert not ConfigManager._section_matches("webui", "chat")
     assert not ConfigManager._section_matches("cha", "chat")
 
@@ -171,7 +171,6 @@ async def test_reload_config_notifies_section_callback_only_on_match(monkeypatch
 
     notified_all: list[int] = []
     notified_webui: list[int] = []
-    notified_a_memorix: list[int] = []
 
     async def cb_all():
         notified_all.append(1)
@@ -179,19 +178,14 @@ async def test_reload_config_notifies_section_callback_only_on_match(monkeypatch
     async def cb_webui():
         notified_webui.append(1)
 
-    async def cb_a_memorix():
-        notified_a_memorix.append(1)
-
     manager.register_reload_callback(cb_all)
     manager.register_reload_callback(cb_webui, sections=("webui",))
-    manager.register_reload_callback(cb_a_memorix, sections=("a_memorix",))
 
     assert await manager.reload_config(changed_scopes=["bot"]) is True
 
-    # 自动 diff 识别出 webui 节变化：不限节的回调与 webui 回调被通知，a_memorix 回调跳过
+    # 自动 diff 识别出 webui 节变化：不限节的回调与 webui 回调被通知
     assert notified_all == [1]
     assert notified_webui == [1]
-    assert notified_a_memorix == []
 
 
 @pytest.mark.asyncio
@@ -201,23 +195,23 @@ async def test_reload_config_respects_explicit_changed_sections(monkeypatch: pyt
     manager = _make_reload_test_manager(monkeypatch, Config())
 
     notified_all: list[int] = []
-    notified_a_memorix: list[int] = []
+    notified_chat_memory: list[int] = []
 
     async def cb_all():
         notified_all.append(1)
 
-    async def cb_a_memorix():
-        notified_a_memorix.append(1)
+    async def cb_chat_memory():
+        notified_chat_memory.append(1)
 
     manager.register_reload_callback(cb_all)
-    manager.register_reload_callback(cb_a_memorix, sections=("a_memorix",))
+    manager.register_reload_callback(cb_chat_memory, sections=("chat_memory",))
 
     assert await manager.reload_config(changed_scopes=["bot"], changed_sections=["chat.reply_timing"]) is True
     assert notified_all == [1]
-    assert notified_a_memorix == []
+    assert notified_chat_memory == []
 
-    assert await manager.reload_config(changed_scopes=["bot"], changed_sections=["a_memorix"]) is True
-    assert notified_a_memorix == [1]
+    assert await manager.reload_config(changed_scopes=["bot"], changed_sections=["chat_memory"]) is True
+    assert notified_chat_memory == [1]
 
 
 @pytest.mark.asyncio

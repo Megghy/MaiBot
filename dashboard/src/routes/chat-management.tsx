@@ -22,13 +22,12 @@ import { formatChatDisplayName, getChatTypeText } from '@/lib/chat-display'
 import { getChatStreams, type ChatStream, type ChatStreamType } from '@/lib/chat-management-api'
 import { getBotConfig, updateBotConfigSection } from '@/lib/config-api'
 
-type MutualGroupKind = 'expression' | 'jargon' | 'memory'
+type MutualGroupKind = 'expression' | 'jargon'
 const MUTUAL_GROUP_CHAT_RESULT_LIMIT = 50
 
 const MUTUAL_GROUP_KIND_LABEL: Record<MutualGroupKind, string> = {
   expression: '表达',
   jargon: '黑话',
-  memory: '记忆',
 }
 
 interface TargetItem {
@@ -132,7 +131,7 @@ function MutualGroupsView({
       return 'expression'
     }
     const queryKind = new URLSearchParams(window.location.search).get('kind')
-    return queryKind === 'memory' || queryKind === 'jargon' ? queryKind : 'expression'
+    return queryKind === 'jargon' ? queryKind : 'expression'
   })
   const [addDialogGroupIndex, setAddDialogGroupIndex] = useState<number | null>(null)
   const [addDialogSearch, setAddDialogSearch] = useState('')
@@ -141,19 +140,12 @@ function MutualGroupsView({
     queryKey: ['chat-management-mutual-groups-config'],
     queryFn: () => getBotConfig(),
   })
-  const sectionName = kind === 'memory' ? 'a_memorix' : kind
-  const groupFieldName =
-    kind === 'memory'
-      ? 'shared_memory_groups'
-      : kind === 'expression'
-        ? 'expression_groups'
-        : 'jargon_groups'
+  const sectionName = kind
+  const groupFieldName = kind === 'expression' ? 'expression_groups' : 'jargon_groups'
   const sectionData = useMemo(() => {
     const raw = configQuery.data?.[sectionName]
     return (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   }, [configQuery.data, sectionName])
-  const globalMemorySharingEnabled =
-    kind === 'memory' && sectionData.global_memory_sharing_enabled === true
   const groups = useMemo(
     () => normalizeMutualGroups(sectionData[groupFieldName]),
     [groupFieldName, sectionData]
@@ -223,9 +215,6 @@ function MutualGroupsView({
   })
 
   const updateGroups = (nextGroups: ChatStreamGroupConfig[]) => {
-    if (globalMemorySharingEnabled) {
-      return
-    }
     saveMutation.mutate({
       ...sectionData,
       [groupFieldName]: serializeMutualGroups(nextGroups),
@@ -233,16 +222,10 @@ function MutualGroupsView({
   }
 
   const createGroup = () => {
-    if (globalMemorySharingEnabled) {
-      return
-    }
     updateGroups([...groups, { targets: [] }])
   }
 
   const openAddDialog = (groupIndex: number) => {
-    if (globalMemorySharingEnabled) {
-      return
-    }
     setAddDialogGroupIndex(groupIndex)
     setAddDialogSearch('')
     setSelectedTargetKeys([])
@@ -264,11 +247,7 @@ function MutualGroupsView({
   }
 
   const applySelectedChatsToGroup = () => {
-    if (
-      globalMemorySharingEnabled ||
-      addDialogGroupIndex === null ||
-      selectedTargetKeys.length === 0
-    ) {
+    if (addDialogGroupIndex === null || selectedTargetKeys.length === 0) {
       return
     }
     const selectedKeySet = new Set(selectedTargetKeys)
@@ -289,9 +268,6 @@ function MutualGroupsView({
   }
 
   const removeTarget = (groupIndex: number, targetIndex: number) => {
-    if (globalMemorySharingEnabled) {
-      return
-    }
     updateGroups(
       groups.map((group, index) =>
         index === groupIndex
@@ -306,26 +282,22 @@ function MutualGroupsView({
   }
 
   const deleteGroup = (groupIndex: number) => {
-    if (globalMemorySharingEnabled) {
-      return
-    }
     updateGroups(groups.filter((_, index) => index !== groupIndex))
   }
-  const editingDisabled = saveMutation.isPending || globalMemorySharingEnabled
+  const editingDisabled = saveMutation.isPending
 
   return (
     <section className="bg-background flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border">
       <div className="flex shrink-0 flex-col gap-3 border-b p-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1">
           <h2 className="text-base font-semibold">共享组管理</h2>
-          <p className="text-muted-foreground text-sm">管理表达、黑话和记忆的聊天流共享组。</p>
+          <p className="text-muted-foreground text-sm">管理表达和黑话的聊天流共享组。</p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="bg-background inline-flex rounded-md border p-1">
             {[
               ['expression', '表达'],
               ['jargon', '黑话'],
-              ['memory', '记忆'],
             ].map(([value, label]) => (
               <Button
                 key={value}
@@ -347,11 +319,6 @@ function MutualGroupsView({
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {globalMemorySharingEnabled && (
-          <div className="bg-muted/30 text-muted-foreground mb-3 rounded-md border px-3 py-2 text-sm">
-            全局共享记忆已开启，记忆共享组暂不参与普通记忆检索范围控制。
-          </div>
-        )}
         {configQuery.isLoading ? (
           <div className="space-y-3">
             <Skeleton className="h-20" />

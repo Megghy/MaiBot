@@ -1,12 +1,12 @@
 import { createElement } from 'react'
 import {
   Box,
-  Database,
   FileText,
   HardDrive,
   Home,
   MessageCircle,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   Puzzle,
   Settings,
@@ -24,7 +24,7 @@ const BotConfigIcon = createStreamlineIcon('page-setting-remix', Settings)
 const ModelIcon = createStreamlineIcon('module-remix', Box)
 const PromptIcon = createStreamlineIcon('script-1-remix', FileText)
 const LearningIcon = createStreamlineIcon('chat-bubble-square-write-remix', MessageSquare)
-const KnowledgeIcon = createStreamlineIcon('user-sticker-square-remix', Database)
+const ChatMemoryIcon = createStreamlineIcon('chat-two-bubbles-oval-remix', MessagesSquare)
 const PluginConfigIcon = createStreamlineIcon('application-add-remix', Puzzle)
 const AdapterManagementIcon = createStreamlineIcon('router-wifi-network-solid', Wifi)
 const PluginMarketIcon = createStreamlineIcon('store-2-solid', Store)
@@ -77,9 +77,9 @@ export const menuSections: MenuSection[] = [
         searchDescription: 'search.items.learningDesc',
       },
       {
-        icon: KnowledgeIcon,
-        label: 'sidebar.menu.knowledgeBase',
-        path: '/resource/knowledge-base',
+        icon: ChatMemoryIcon,
+        label: 'sidebar.menu.chatMemory',
+        path: '/resource/chat-memory',
       },
     ],
   },
