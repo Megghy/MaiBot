@@ -115,7 +115,7 @@ def _build_focus_query(
         oldest_focus = focus[-1][0]
         preceding = [text for ts, text, _, _ in _message_parts(recent_messages) if ts < oldest_focus and text]
         query = " ".join(list(dict.fromkeys([query, *preceding]))[:3])
-    return _FocusQuery(query[:240], texts, descriptions, media_refs)
+    return _FocusQuery(query[:480], texts, descriptions, media_refs)
 
 
 def build_focus_query(

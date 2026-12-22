@@ -463,7 +463,6 @@ class MaisakaReasoningEngine:
         arguments: dict[str, Any] = {
             "msg_id": target.message_id if target is not None else "",
             "reply_reference": content,
-            "reply_style": "简短表达",
         }
         if extra_info.strip():
             arguments["_extra_info_block"] = extra_info.strip()

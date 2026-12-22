@@ -311,7 +311,8 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
                     candidate_ids=[c["id"]],
                     category=c.get("kind", "").upper(),
                     title=f"{c['title']}{c['id']}" if "title" in c else "",
-                    content=c["content"] * 40,
+                    origin=("出处" * 60) if "title" in c else "",
+                    content=c["content"] * 80,
                     importance=c["id"],
                 )
                 for c in args[3]["candidates"]
@@ -335,8 +336,8 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
     assert all(len(row[0]) <= 48 for row in core)
     banter = store.rows("SELECT content FROM person_memories WHERE category = 'BANTER'")
     assert all(len(row[0]) <= 56 and row[0].endswith("[梗]") for row in banter)
-    lore = store.rows("SELECT content FROM group_lore")
-    assert all(len(row[0]) == 180 for row in lore)
+    lore = store.rows("SELECT content, origin FROM group_lore")
+    assert all(len(row[0]) == 320 and len(row[1]) == 80 for row in lore)
     # 归档的群共梗继续保留冷库索引，不因归档而丢失可检索性。
     assert len(
         store.rows("""
@@ -492,7 +493,7 @@ def test_focus_augments_and_limits_text():
         ],
     )
     assert query == "爬山装备 鞋 和小李去爬山 徒步鞋要防滑"
-    assert len(retriever.build_focus_query(message("登山" * 200), (), ())) == 240
+    assert len(retriever.build_focus_query(message("登山" * 300), (), ())) == 480
     assert (
         retriever.build_focus_query(message("爬山"), (), [message("上次的爬山装备", ts=TS - 1)])
         == "爬山 上次的爬山装备"

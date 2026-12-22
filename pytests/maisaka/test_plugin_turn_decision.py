@@ -104,21 +104,24 @@ async def test_wait_retains_input_until_a_new_message(turn):
 async def test_planner_handoff_preserves_pending_messages(turn):
     runtime, manager, policy, _ = turn
     hints: list[str] = []
+    reply_refs: list[str] = []
     runtime._set_pending_planner_decision_hint = hints.append
+    runtime._set_pending_planner_reply_reference = reply_refs.append
     manager.invoke_hook.return_value.kwargs["result"] = {
         "action": "planner",
         "message_id": "one",
-        "reply_reference": "顺着玩梗风格反讽回应，若信息不足先联网核查。",
-        "detail": "Jev planner p=0.920",
-        "metadata": {"provider": "jev", "tone": "sarcastic", "emoji": "none", "conversation": "active"},
+        "reply_reference": "对方带有挑衅意味，按火力对等反击。",
+        "detail": "Jev planner p=0.920 tone=hostile emoji=none",
+        "metadata": {"provider": "jev", "tone": "hostile", "emoji": "none", "conversation": "active"},
     }
     assert not await policy.run()
     runtime._collect_pending_messages.assert_not_called()
     assert manager.invoke_hook.await_count == 2
     assert len(hints) == 1
-    assert "顺着玩梗风格反讽回应" in hints[0]
-    assert "tone=sarcastic" in hints[0]
+    assert "挑衅" not in hints[0]
+    assert "tone=hostile" not in hints[0]
     assert "one" in hints[0]
+    assert reply_refs == ["对方带有挑衅意味，按火力对等反击。"]
 
 
 @pytest.mark.asyncio
@@ -434,6 +437,21 @@ def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypa
     spec = reply_tool.get_tool_spec()
     assert spec.parameters_schema["required"] == ["msg_id"]
     assert "minLength" not in spec.parameters_schema["properties"]["reply_reference"]
+    assert "reply_style" not in spec.parameters_schema["properties"]
+
+    hint = decisions._build_planner_decision_hint(
+        decisions.TurnDecision(
+            action="planner",
+            message_id="m-1",
+            reply_reference="挑衅反击参考",
+            detail="Jev planner p=0.900",
+            metadata={"provider": "jev", "tone": "hostile", "emoji": "with_text"},
+        )
+    )
+    assert "推荐语气与表情策略" not in hint
+    assert "回复方向与网感参考" not in hint
+    assert "挑衅反击参考" not in hint
+    assert "禁止输出回复风格" in hint
 
     engine = MaisakaReasoningEngine.__new__(MaisakaReasoningEngine)
     engine._turn_plugin_reply_reference = "群友在吹显卡行情，按sarcastic轻吐槽风格接话"

@@ -118,13 +118,8 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
             "type": "string",
             "description": (
                 "可选，仅补充你通过工具核查到的客观背景或事实要点（如搜索结论、回忆或早先聊天原文要点）；"
-                "若当前上下文已足够，直接留空。严禁填写语气要求、话术建议或回复内容指导。"
+                "若当前上下文已足够，直接留空。严禁填写语气要求、回复风格、话术建议或回复内容指导。"
             ),
-        },
-        "reply_style": {
-            "type": "string",
-            "description": "可选。控制本次回复的篇幅和表达方式",
-            "enum": ["简短表达", "正常回复", "长回复"],
         },
     }
     properties["attach_pic"] = {
@@ -398,6 +393,7 @@ async def execute_reply(
     """
 
     invocation_arguments = deepcopy(arguments)
+    invocation_arguments.pop("reply_style", None)
     if type(invocation_arguments.get("attach_emoji")) is int and invocation_arguments["attach_emoji"] == 0:
         invocation_arguments.pop("attach_emoji")
     raw_reply_reference = invocation_arguments.get("reply_reference")

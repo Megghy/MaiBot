@@ -697,23 +697,19 @@ def _build_planner_decision_hint(decision: TurnDecision) -> str:
 
     meta = decision.metadata if isinstance(decision.metadata, dict) else {}
     provider = str(meta.get("provider") or "plugin").strip()
-    tone = str(meta.get("tone") or "normal").strip()
-    emoji = str(meta.get("emoji") or "none").strip()
     lines = [
         f"【前置回复判定转交 Planner（来源={provider}）】",
-        f"- 判定摘要: {decision.detail or '需要工具、联网核查或更长上下文辅助'}",
     ]
     if decision.message_id:
         lines.append(f"- 建议优先回应消息 msg_id: {to_display_message_id(decision.message_id)}")
-    lines.append(f"- 推荐语气与表情策略: tone={tone}, emoji={emoji}")
-    if reference := decision.reply_reference.strip():
-        lines.append(f"- 回复方向与网感参考: {reference}")
     lines.append(
-        "- 执行要求: 请按需调用工具（如 web_search、web_fetch、query_chat_history、query_memory、"
-        "query_person_profile、reverse_image_search 或可用 MCP 工具）补齐事实与前因后果；拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
+        "- 执行要求: 请先判断当前对话与图片是否缺少必要事实、外部出处或更早上下文；"
+        "如需核查，按需调用工具（如 web_search、web_fetch、reverse_image_search、query_chat_history、"
+        "query_memory、query_person_profile 或可用 MCP 工具），拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
         "不要在已有有效结果时反复换词重搜（仅在前次结果为空、明显跑偏或缺少关键细节时才追加检索）。"
-        "若核查后判断不适合发言可直接调用 stop()；若决定发言，调用 reply() 时系统会自动保留上述前置语气方向并将你查到的工具结果转交回复器，"
-        "reply_reference 仅可补充简短客观事实或留空，禁止代写回复话术或内容指导。"
+        "若当前信息已足够直接接话，直接调用 reply() 即可；若核查后判断不适合发言可直接调用 stop()。"
+        "调用 reply() 时系统会自动把你查到的工具结果转交回复器，reply_reference 仅可补充简短客观事实或留空，"
+        "禁止输出回复风格、语气要求、话术建议或回复内容指导。"
     )
     return "\n".join(lines)
 
