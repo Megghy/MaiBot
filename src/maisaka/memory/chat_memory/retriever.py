@@ -16,7 +16,7 @@ from src.config.official_configs import ChatMemoryConfig
 from src.services.bot_account_service import is_bot_self
 from src.services.embedding_service import EmbeddingServiceClient
 
-from .historian import message_timestamp, split_media_text
+from .historian import message_media_refs, message_timestamp, split_media_text
 from .prompts import clean_text
 from .reranker import DashScopeReranker
 from .store import (
@@ -28,11 +28,12 @@ from .store import (
     normalize_lore_key,
     normalize_vector,
 )
+from .visual import MediaRef, search_visual_lore
 
 logger = get_logger("chat_memory")
 CHAT_MEMORY_RECALL_MARKER = "【关联记忆与梗点-内部参考】"
 _LORE_REFERENCE_MARKER = (
-    "【群梗与黑话词义参考（仅供听懂群友用词或认出梗图，顺其自然接话，勿主动堆砌黑话或强行科普梗义）】"
+    "【群梗与黑话词义参考（仅供听懂群友用词、热梗或认出梗图，顺其自然接话，勿主动堆砌黑话或强行科普梗义）】"
 )
 TRIVIAL_INPUT_RE = re.compile(
     r"(?:(?>哈+|嘿+|呵+|嘻+|嗯+|啊+|哦+|喔+|233+|lol|lmao|"
@@ -73,15 +74,18 @@ def _is_trivial(text: str) -> bool:
     return len(meaningful) < 4 or TRIVIAL_INPUT_RE.fullmatch(meaningful) is not None
 
 
-def _message_texts(messages: Sequence[Any]) -> List[Tuple[float, str, Tuple[str, ...]]]:
+def _message_parts(
+    messages: Sequence[Any], *, include_media: bool = False
+) -> List[Tuple[float, str, Tuple[str, ...], Tuple[MediaRef, ...]]]:
     results = []
     for message in messages:
         uid = str(message.message_info.user_info.user_id)
         if is_bot_self(message.platform, uid):
             continue
         text, descriptions = _query_text(message)
-        if text or descriptions:
-            results.append((message_timestamp(message.timestamp), text, tuple(descriptions)))
+        media_refs = message_media_refs(message) if include_media else ()
+        if text or descriptions or media_refs:
+            results.append((message_timestamp(message.timestamp), text, tuple(descriptions), media_refs))
     return sorted(dict.fromkeys(results), key=lambda item: item[0], reverse=True)
 
 
@@ -90,25 +94,28 @@ class _FocusQuery:
     query: str
     texts: Tuple[str, ...]
     descriptions: Tuple[str, ...]
+    media_refs: Tuple[MediaRef, ...] = ()
 
     @property
     def visual_only(self) -> bool:
-        return bool(self.descriptions and not self.texts)
+        return bool(self.descriptions or self.media_refs) and not self.texts
 
 
 def _build_focus_query(
     anchor_message: Any | None, source_messages: Sequence[Any], recent_messages: Sequence[Any]
 ) -> _FocusQuery:
-    focus = _message_texts([anchor_message, *source_messages] if anchor_message is not None else source_messages)
-    texts = tuple(dict.fromkeys(text for _, text, _ in focus if _VISIBLE_CHARS_RE.sub("", text)))
-    descriptions = tuple(dict.fromkeys(description for _, _, items in focus for description in items))
+    messages = [anchor_message, *source_messages] if anchor_message is not None else source_messages
+    focus = _message_parts(messages, include_media=True)
+    texts = tuple(dict.fromkeys(text for _, text, _, _ in focus if _VISIBLE_CHARS_RE.sub("", text)))
+    descriptions = tuple(dict.fromkeys(description for _, _, items, _ in focus for description in items))
+    media_refs = tuple(dict.fromkeys(ref for _, _, _, refs in focus for ref in refs))
     query = " ".join(dict.fromkeys((*texts, *descriptions)))
     meaningful = _VISIBLE_CHARS_RE.sub("", query)
     if texts and len(meaningful) < 12 and TRIVIAL_INPUT_RE.fullmatch(meaningful) is None:
         oldest_focus = focus[-1][0]
-        preceding = [text for ts, text, _ in _message_texts(recent_messages) if ts < oldest_focus and text]
+        preceding = [text for ts, text, _, _ in _message_parts(recent_messages) if ts < oldest_focus and text]
         query = " ".join(list(dict.fromkeys([query, *preceding]))[:3])
-    return _FocusQuery(query[:240], texts, descriptions)
+    return _FocusQuery(query[:240], texts, descriptions, media_refs)
 
 
 def build_focus_query(
@@ -137,7 +144,8 @@ def _has_specific_visual_cues(row: RowData, descriptions: Sequence[str]) -> bool
     hits = {
         cue
         for cue in cues
-        if len(specific_cue := _GENERIC_VISUAL_RE.sub("", cue)) >= 2 and any(specific_cue in text for text in descriptions)
+        if len(specific_cue := _GENERIC_VISUAL_RE.sub("", cue)) >= 2
+        and any(specific_cue in text for text in descriptions)
     }
     return len(hits) >= 2
 
@@ -148,11 +156,12 @@ def _recall_injection(chosen: Sequence[MemoryKey], rows: dict[MemoryKey, RowData
         row = rows[key]
         title, content = row["title"], row["content"]
         if key[0] == "group_lore":
-            aliases = json.loads(row["aliases_json"])
+            aliases = json.loads(row["aliases_json"])[:4]
             alias_label = f"（亦称：{' / '.join(aliases)}）" if aliases else ""
+            origin_label = f" [{row['origin']}]" if row["origin"] else ""
             archived_tag = "[过往群梗] " if row["status"] == "archived" else ""
             separator = " · " if archived_tag else "："
-            lore_lines.append(f"- {archived_tag}{title}{alias_label}{separator}{content}")
+            lore_lines.append(f"- {archived_tag}{title}{origin_label}{alias_label}{separator}{content}")
         else:
             tag = "[过往旧梗]" if row["status"] == "archived" else _TAGS[key[0]]
             label = f"{title} · " if title and not content.startswith(title) else ""
@@ -191,7 +200,7 @@ class Retriever:
         recent_messages: Sequence[Any],
     ) -> str:
         focus = await asyncio.to_thread(_build_focus_query, anchor_message, source_messages, recent_messages)
-        if not focus.query:
+        if not focus.query and not focus.media_refs:
             return ""
         key = (session_id, focus)
         entry = self._cache.get(key)
@@ -282,9 +291,12 @@ class Retriever:
         rows: dict[MemoryKey, RowData],
         ranking: _RecallRanking,
         vector: dict[MemoryKey, float],
+        visual_keys: Sequence[MemoryKey],
     ) -> List[MemoryKey]:
+        non_lore = [key for key in ranking.selected if key[0] != "group_lore"]
+        if visual_keys:
+            return [*visual_keys, *non_lore]
         normalized = [normalize_lore_key(desc) for desc in descriptions]
-        selected = set(ranking.selected)
         visual_lore = next(
             (
                 key
@@ -300,7 +312,7 @@ class Retriever:
             ),
             None,
         )
-        return [key for key in ranking.ranked if key == visual_lore or (key[0] != "group_lore" and key in selected)]
+        return [key for key in ranking.ranked if key == visual_lore or key in non_lore]
 
     async def _reactivate(
         self,
@@ -314,7 +326,9 @@ class Retriever:
         candidates = [
             key
             for key in chosen
-            if key[0] in ("person_memory", "group_lore") and rows[key]["status"] == "archived" and rerank[key] >= floor
+            if key[0] in ("person_memory", "group_lore")
+            and rows[key]["status"] == "archived"
+            and rerank.get(key, -1.0) >= floor
         ]
         if not candidates:
             return set()
@@ -342,6 +356,11 @@ class Retriever:
     ) -> dict[str, Any]:
         query = focus.query
         limit = self.cfg.rerank.candidate_limit
+        image_scores = await search_visual_lore(self.store, self.cfg, session_id, focus.media_refs)
+        visual = {
+            ("group_lore", lore_id): score
+            for lore_id, score in sorted(image_scores.items(), key=lambda item: item[1], reverse=True)
+        }
         exact = await asyncio.to_thread(self._exact_lore_keys, session_id, focus.texts) if focus.texts else []
         vector, fts = {}, []
         if use_hybrid:
@@ -351,7 +370,7 @@ class Retriever:
             )
             vector = vector_result or {}
         fused = reciprocal_rank_fusion(list(vector), fts)
-        keys = list(dict.fromkeys([*exact, *fused]))[:limit]
+        keys = list(dict.fromkeys([*exact, *visual, *fused]))[:limit]
         memory_rows = await asyncio.to_thread(self.store.memories, session_id, keys) if keys else {}
         rows = {key: dict(row) for key, row in memory_rows.items()}
         keys = [key for key in keys if key in rows]
@@ -360,20 +379,35 @@ class Retriever:
             return {"query": query, "mode": mode, "hits": [], "injection": ""}
 
         ref_now = now or datetime.now(timezone.utc)
-        if use_hybrid:
-            ranking = await self._rank_recall(query, keys, rows, vector, fts, ref_now)
+        text_keys = [key for key in keys if key in exact or key in fused]
+        if use_hybrid and text_keys:
+            ranking = await self._rank_recall(query, text_keys, rows, vector, fts, ref_now)
         else:
-            ranking = _RecallRanking("fts", keys, [], {}, {})
+            ranking = _RecallRanking("fts", text_keys, [], {}, {})
+        visual_keys = [key for key in visual if key in rows]
         if focus.visual_only:
-            selected = self._choose_visual_recall(focus.descriptions, rows, ranking, vector)
+            selected = self._choose_visual_recall(focus.descriptions, rows, ranking, vector, visual_keys)
         else:
             active_exact = [key for key in exact if key in rows and rows[key]["status"] == "active"]
-            selected = list(dict.fromkeys([*active_exact, *ranking.selected]))
+            selected = list(dict.fromkeys([*active_exact, *visual_keys, *ranking.selected]))
         chosen = selected[: self.cfg.max_recall_items]
-        selected_set = set(chosen)
         reactivated_set: set[MemoryKey] = set()
         if allow_reactivate and ranking.mode == "rerank":
             reactivated_set = await self._reactivate(session_id, chosen, rows, ranking.rerank_scores, ref_now)
+        hits = self._recall_hits(keys, rows, ranking, vector, fts, set(chosen), reactivated_set, visual)
+        return {"query": query, "mode": ranking.mode, "hits": hits, "injection": _recall_injection(chosen, rows)}
+
+    @staticmethod
+    def _recall_hits(
+        keys: Sequence[MemoryKey],
+        rows: dict[MemoryKey, RowData],
+        ranking: _RecallRanking,
+        vector: dict[MemoryKey, float],
+        fts: Sequence[MemoryKey],
+        selected: set[MemoryKey],
+        reactivated: set[MemoryKey],
+        image_scores: dict[MemoryKey, float],
+    ) -> List[RowData]:
         hits = []
         fts_rank = {key: index for index, key in enumerate(fts, 1)}
         for key in keys:
@@ -386,20 +420,22 @@ class Retriever:
                     "content": row["content"],
                     "status": row["status"],
                     "vector_score": vector.get(key),
+                    "image_score": image_scores.get(key),
                     "fts_rank": fts_rank.get(key),
                     "rerank_score": ranking.rerank_scores.get(key),
                     "effective_score": ranking.effective_scores.get(key),
-                    "selected": key in selected_set,
-                    "reactivated": key in reactivated_set,
+                    "selected": key in selected,
+                    "reactivated": key in reactivated,
                 }
             )
-        return {"query": query, "mode": ranking.mode, "hits": hits, "injection": _recall_injection(chosen, rows)}
+        return hits
 
-    async def preview(self, session_id: str, query: str) -> dict[str, Any]:
+    async def preview(self, session_id: str, query: str, media_refs: Sequence[MediaRef] = ()) -> dict[str, Any]:
         plain_text, descriptions = split_media_text(clean_text(query))
         texts = (plain_text,) if _VISIBLE_CHARS_RE.sub("", plain_text) else ()
         focus_query = " ".join((*texts, *descriptions)) if descriptions else query
-        return await self._search_pipeline(session_id, _FocusQuery(focus_query, texts, tuple(descriptions)))
+        focus = _FocusQuery(focus_query, texts, tuple(descriptions), tuple(media_refs))
+        return await self._search_pipeline(session_id, focus, use_hybrid=bool(focus_query or not media_refs))
 
     @staticmethod
     def _matches_person(item: dict[str, Any], person_query: str) -> bool:

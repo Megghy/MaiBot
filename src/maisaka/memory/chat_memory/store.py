@@ -16,6 +16,7 @@ import numpy as np
 
 from src.common.paths import get_instance_root
 from .lexicon import (
+    LORE_VISUAL_ASSET_LIMIT,
     build_canonical_lore_document,
     clean_lore_tags as clean_lore_tags,
     lore_fields,
@@ -61,6 +62,28 @@ CREATE TABLE IF NOT EXISTS group_lore (
     last_seen_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS group_lore_session_status ON group_lore(session_id, status);
+CREATE TABLE IF NOT EXISTS lore_visual_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+    lore_id INTEGER NOT NULL REFERENCES group_lore(id) ON DELETE CASCADE,
+    media_type TEXT NOT NULL DEFAULT 'image', image_hash TEXT NOT NULL, caption TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'historian', created_at REAL NOT NULL, UNIQUE(lore_id, image_hash)
+);
+CREATE INDEX IF NOT EXISTS lore_visual_assets_session_hash ON lore_visual_assets(session_id, image_hash);
+CREATE INDEX IF NOT EXISTS lore_visual_assets_lore_id ON lore_visual_assets(lore_id);
+CREATE TABLE IF NOT EXISTS visual_embeddings (
+    image_hash TEXT NOT NULL, media_type TEXT NOT NULL DEFAULT 'image', model_key TEXT NOT NULL,
+    embedding BLOB NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(image_hash, model_key)
+);
+CREATE INDEX IF NOT EXISTS visual_embeddings_model ON visual_embeddings(model_key);
+CREATE TABLE IF NOT EXISTS reverse_image_cache (
+    image_hash TEXT NOT NULL, adapter TEXT NOT NULL, result_json TEXT NOT NULL,
+    created_at REAL NOT NULL, PRIMARY KEY(image_hash, adapter)
+);
+CREATE TABLE IF NOT EXISTS reverse_image_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, adapter TEXT NOT NULL,
+    image_hash TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reverse_image_usage_session_time ON reverse_image_usage(session_id, created_at);
 CREATE TABLE IF NOT EXISTS memory_embeddings (
     target_type TEXT NOT NULL, target_id INTEGER NOT NULL, session_id TEXT NOT NULL,
     model_id TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(target_type, target_id, model_id)
@@ -77,15 +100,15 @@ _MEMORY_ROWS = """
     SELECT 'person_memory' AS target_type, id, person_name AS title, content, status,
            coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts,
            category AS kind, '[]' AS aliases_json, '[]' AS visual_cues_json, '' AS usage_example,
-           NULL AS confidence, 0 AS needs_review
+           NULL AS confidence, 0 AS needs_review, '' AS origin, '[]' AS keywords_json
     FROM person_memories WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
     SELECT 'group_lore', id, title, content, status,
            coalesce(nullif(last_seen_at, ''), updated_at) AS ref_ts,
-           kind, aliases_json, visual_cues_json, usage_example, confidence, needs_review
+           kind, aliases_json, visual_cues_json, usage_example, confidence, needs_review, origin, keywords_json
     FROM group_lore WHERE session_id = ? AND status IN ('active', 'archived')
     UNION ALL
-    SELECT 'compartment', id, title, p1, 'active', end_ts AS ref_ts, NULL, '[]', '[]', '', NULL, 0
+    SELECT 'compartment', id, title, p1, 'active', end_ts AS ref_ts, NULL, '[]', '[]', '', NULL, 0, '', '[]'
     FROM compartments WHERE session_id = ?
 """
 _CAP_ORDER = "importance DESC, seen_count DESC, updated_at DESC, id DESC"
@@ -131,6 +154,7 @@ def _escape_like(value: str) -> str:
 
 type MemoryKey = tuple[str, int]
 type RowData = dict[str, Any]
+type LoreMediaRef = tuple[str, str, str]
 
 
 def _index_document(row: sqlite3.Row) -> str:
@@ -170,7 +194,9 @@ class ChatMemoryStore:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         try:
-            self._db.executescript("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+            self._db.executescript(
+                "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
+            )
             self._db.executescript(_SCHEMA)
             with self.transaction() as db:
                 migrate_lexicon(db)
@@ -218,13 +244,15 @@ class ChatMemoryStore:
             rows = db.execute(
                 """
                 SELECT 'person_memory' AS target_type, id, session_id, person_name AS title, content,
-                       NULL AS aliases_json, NULL AS visual_cues_json, NULL AS usage_example
+                       NULL AS aliases_json, NULL AS visual_cues_json, NULL AS usage_example,
+                       NULL AS origin, NULL AS keywords_json
                 FROM person_memories WHERE status IN ('active', 'archived')
                 UNION ALL
-                SELECT 'group_lore', id, session_id, title, content, aliases_json, visual_cues_json, usage_example
+                SELECT 'group_lore', id, session_id, title, content, aliases_json, visual_cues_json, usage_example,
+                       origin, keywords_json
                 FROM group_lore WHERE status IN ('active', 'archived')
                 UNION ALL
-                SELECT 'compartment', id, session_id, title, p1, NULL, NULL, NULL
+                SELECT 'compartment', id, session_id, title, p1, NULL, NULL, NULL, NULL, NULL
                 FROM compartments
                 """
             ).fetchall()
@@ -293,8 +321,94 @@ class ChatMemoryStore:
     ) -> int:
         return self.insert(db, "lore_candidates", {
             **lore_fields(payload, {}, merge=False), "session_id": session_id, "observed_at": observed_at,
+            "media_refs_json": json.dumps(payload.get("media_refs", []), ensure_ascii=False),
             "source_compartment_id": source_compartment_id, "created_at": time.time(),
         })
+
+    def attach_visual_asset(
+        self, session_id: str, lore_id: int, media_type: str, image_hash: str,
+        caption: str = "", source: str = "historian",
+    ) -> int | None:
+        with self.transaction() as db:
+            assets = self.attach_visual_assets_in_tx(db, session_id, lore_id, [(media_type, image_hash, caption)], source)
+            return assets.get(image_hash)
+
+    def attach_visual_assets_in_tx(
+        self, db: sqlite3.Connection, session_id: str, lore_id: int, refs: Sequence[LoreMediaRef], source: str,
+    ) -> dict[str, int]:
+        if not refs or not db.execute(
+            "SELECT 1 FROM group_lore WHERE id = ? AND session_id = ? AND status IN ('active', 'archived')",
+            (lore_id, session_id),
+        ).fetchone():
+            return {}
+        existing = dict(db.execute("SELECT image_hash, id FROM lore_visual_assets WHERE lore_id = ?", (lore_id,)))
+        attached = {}
+        for media_type, image_hash, caption in refs:
+            if image_hash not in existing and len(existing) < LORE_VISUAL_ASSET_LIMIT:
+                existing[image_hash] = self.insert(db, "lore_visual_assets", dict(
+                    session_id=session_id, lore_id=lore_id, media_type=media_type, image_hash=image_hash,
+                    caption=caption, source=source, created_at=time.time(),
+                ))
+            if image_hash in existing:
+                attached[image_hash] = existing[image_hash]
+        return attached
+
+    def merge_visual_assets_in_tx(self, db: sqlite3.Connection, lore_id: int, source_ids: Sequence[int]) -> None:
+        if not source_ids:
+            return
+        binds = ", ".join("?" for _ in source_ids)
+        hashes = {row[0] for row in db.execute("SELECT image_hash FROM lore_visual_assets WHERE lore_id = ?", (lore_id,))}
+        sources = db.execute(
+            f"SELECT id, image_hash FROM lore_visual_assets WHERE lore_id IN ({binds}) ORDER BY id", source_ids,
+        ).fetchall()
+        attached_ids = {row["id"] for row in db.execute("SELECT id FROM group_lore WHERE id = ?", (lore_id,))}
+        if not attached_ids:
+            return
+        for asset_id, image_hash in sources:
+            if len(hashes) >= LORE_VISUAL_ASSET_LIMIT:
+                break
+            if image_hash not in hashes:
+                db.execute("UPDATE lore_visual_assets SET lore_id = ? WHERE id = ?", (lore_id, asset_id))
+                hashes.add(image_hash)
+
+    def find_lore_by_image_hash(self, session_id: str, image_hash: str) -> list[RowData]:
+        rows = self.rows(
+            f"SELECT lore.* FROM lore_visual_assets AS asset JOIN group_lore AS lore "
+            f"ON lore.id = asset.lore_id AND lore.session_id = asset.session_id "
+            f"WHERE asset.session_id = ? AND asset.image_hash = ? AND lore.status IN ('active', 'archived') "
+            f"ORDER BY status = 'active' DESC, {_CAP_ORDER}",
+            (session_id, image_hash),
+        )
+        return [dict(row) for row in rows]
+
+    def has_visual_assets(self, session_id: str) -> bool:
+        return bool(self.rows(
+            "SELECT 1 FROM lore_visual_assets AS asset JOIN group_lore AS lore "
+            "ON lore.id = asset.lore_id AND lore.session_id = asset.session_id "
+            "WHERE asset.session_id = ? AND lore.status IN ('active', 'archived') LIMIT 1",
+            (session_id,),
+        ))
+
+    def visual_assets(self, lore_ids: Sequence[int]) -> dict[int, list[RowData]]:
+        if not lore_ids:
+            return {}
+        binds = ", ".join("?" for _ in lore_ids)
+        rows = self.rows(
+            "SELECT lore_id, id, media_type, image_hash, caption, source, created_at FROM lore_visual_assets "
+            f"WHERE lore_id IN ({binds}) ORDER BY id", lore_ids,
+        )
+        assets: dict[int, list[RowData]] = {}
+        for row in rows:
+            asset = dict(row)
+            assets.setdefault(asset.pop("lore_id"), []).append(asset)
+        return assets
+
+    def delete_visual_asset(self, row_id: int, asset_id: int) -> str | None:
+        with self.transaction() as db:
+            row = db.execute(
+                "DELETE FROM lore_visual_assets WHERE lore_id = ? AND id = ? RETURNING session_id", (row_id, asset_id),
+            ).fetchone()
+            return row["session_id"] if row else None
 
     def upsert_group_lore_lexicon(
         self, db: sqlite3.Connection, session_id: str, action: str, payload: RowData, *, observed_at: str,
@@ -321,6 +435,7 @@ class ChatMemoryStore:
         }
         if action == "touch":
             self.update(db, "group_lore", old["id"], values)
+            self.attach_visual_assets_in_tx(db, session_id, old["id"], payload.get("media_refs", ()), "historian")
             return "touched", None, None
         values.update(lore_fields(payload, old, merge=bool(old) and action == "create"))
         values.update(needs_review=1, updated_at=observed_at)
@@ -330,6 +445,7 @@ class ChatMemoryStore:
         else:
             values.update(session_id=session_id, canonical_key=normalize_lore_key(values["title"]))
             row_id = self.insert(db, "group_lore", values)
+        self.attach_visual_assets_in_tx(db, session_id, row_id, payload.get("media_refs", ()), "historian")
         key = ("group_lore", row_id)
         document = build_canonical_lore_document(values)
         self.reindex_text(db, key, session_id, document)

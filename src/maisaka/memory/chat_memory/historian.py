@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 
+from src.common.data_models.message_component_data_model import EmojiComponent, ImageComponent
 from src.common.logger import get_logger
 from src.config.official_configs import ChatMemoryConfig
 from src.services.bot_account_service import is_bot_self
@@ -19,9 +20,10 @@ from src.services.embedding_service import EmbeddingServiceClient
 from .lexicon import normalize_lore_key, resolve_lore_rows
 from .prompts import HISTORIAN_SYSTEM_PROMPT, clean_text, importance, request_json, response_items
 from .store import ChatMemoryStore, MemoryKey, RowData, normalize_vector
+from .visual import ensure_visual_embedding
 
 logger = get_logger("chat_memory")
-IMAGE_DESCRIPTION_RE = re.compile(r"\[图片\s*[：:]\s*((?:\[[^\[\]\r\n]*\]|[^\[\]\r\n])*?)\]")
+IMAGE_DESCRIPTION_RE = re.compile(r"\[(?:图片|表情包)\s*[：:]\s*((?:\[[^\[\]\r\n]*\]|[^\[\]\r\n])*?)\]")
 MEDIA_PLACEHOLDER_RE = re.compile(
     r"\[图片(?:\s*[：:]\s*)?\]|\[(?:表情包?|动画表情|回复了|引用|视频|语音|文件)[^\]\r\n]*(?:\]|$)"
 )
@@ -35,6 +37,14 @@ def split_media_text(text: str) -> tuple[str, list[str]]:
     descriptions = [description for match in IMAGE_DESCRIPTION_RE.finditer(text) if (description := match[1].strip())]
     plain_text = MEDIA_PLACEHOLDER_RE.sub(" ", IMAGE_DESCRIPTION_RE.sub(" ", text))
     return " ".join(plain_text.split()), descriptions
+
+
+def message_media_refs(message: Any) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (component.format_name, component.binary_hash)
+        for component in getattr(getattr(message, "raw_message", None), "components", ())
+        if isinstance(component, (ImageComponent, EmojiComponent)) and component.binary_hash
+    )
 
 
 def message_timestamp(value: datetime | float) -> float:
@@ -53,12 +63,14 @@ class MemoryMessage:
     person_id: str
     person_name: str
     text: str
+    media_refs: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_message(cls, message: Any) -> MemoryMessage | None:
         text = clean_text(message.processed_plain_text)
         plain_text, descriptions = split_media_text(text)
-        if not plain_text and not descriptions:
+        media_refs = message_media_refs(message)
+        if not plain_text and not descriptions and not media_refs:
             return None
         info = message.message_info.user_info
         display_name = (
@@ -73,6 +85,7 @@ class MemoryMessage:
             str(info.user_id),
             display_name,
             text,
+            media_refs,
         )
 
 
@@ -155,12 +168,16 @@ def _lore_payload(item: RowData) -> RowData:
     confidence = item.get("confidence")
     return dict(
         title=clean_text(item.get("title")),
-        content=clean_text(item.get("content"))[:96],
+        content=clean_text(item.get("content"))[:180],
+        origin=clean_text(item.get("origin"))[:48],
+        keywords=_lore_labels(item.get("keywords"))[:12],
+        media_refs=[ref for ref in item.get("media_refs", []) if isinstance(ref, str)][:3]
+        if isinstance(item.get("media_refs"), list) else [],
         importance=importance(item.get("importance")),
         kind=kind if kind in ("slang", "meme", "gag") else "gag",
-        aliases=_lore_labels(item.get("aliases")),
-        visual_cues=_lore_labels(item.get("visual_cues")),
-        usage_example=clean_text(item.get("usage_example")),
+        aliases=_lore_labels(item.get("aliases"))[:12],
+        visual_cues=_lore_labels(item.get("visual_cues"))[:8],
+        usage_example=clean_text(item.get("usage_example"))[:120],
         confidence=confidence if type(confidence) in (int, float) and 0 <= confidence <= 1 else 0.5,
     )
 
@@ -213,7 +230,8 @@ class Historian:
         self, session_id: str, window: Sequence[MemoryMessage], *, overlap_context: Sequence[MemoryMessage] = ()
     ) -> HistorySummary:
         messages = sorted(window, key=lambda message: message.timestamp)
-        names, data = await asyncio.to_thread(self._history_context, session_id, messages, overlap_context)
+        refs: dict[str, tuple[str, str, str]] = {}
+        names, data = await asyncio.to_thread(self._history_context, session_id, messages, overlap_context, refs)
         result = await request_json(
             self.cfg.historian_task_name, "chat_memory_historian", session_id, HISTORIAN_SYSTEM_PROMPT, data
         )
@@ -244,26 +262,32 @@ class Historian:
             if text
         ]
         updates, candidates = _lore_decisions(result, human_texts, overlap_texts, data["existing_lore"])
+        for item in (*updates, *candidates):
+            item["media_refs"] = [refs[key] for key in item.get("media_refs", ()) if key in refs][:3]
         return HistorySummary(summary, _person_candidates(result, names), candidates, updates, end)
 
     def _history_context(
-        self, session_id: str, messages: Sequence[MemoryMessage], overlap_context: Sequence[MemoryMessage]
+        self, session_id: str, messages: Sequence[MemoryMessage], overlap_context: Sequence[MemoryMessage],
+        refs: dict[str, tuple[str, str, str]],
     ) -> tuple[dict[str, str], RowData]:
-        names, transcript = self._build_transcript(messages)
-        _, previous = self._build_transcript(overlap_context[-HISTORIAN_OVERLAP_LIMIT:])
+        names, transcript = self._build_transcript(messages, refs)
+        _, previous = self._build_transcript(overlap_context[-HISTORIAN_OVERLAP_LIMIT:], refs)
         text = " ".join(
             fragment for line in transcript if line["uid"] != "[BOT]"
             for fragment in (line["text"], *line["visual_descriptions"])
         )
         existing = [
             dict(id=row["id"], title=row["title"], content=row["content"], kind=row["kind"], status=row["status"],
+                 origin=row["origin"], keywords=json.loads(row["keywords_json"]),
                  aliases=json.loads(row["aliases_json"]), visual_cues=json.loads(row["visual_cues_json"]))
             for row in self.store.match_lore_for_text(session_id, text, limit=_LORE_CONTEXT_LIMIT)
         ]
         return names, dict(messages=transcript, overlap_context=previous, existing_lore=existing)
 
     @staticmethod
-    def _build_transcript(messages: Sequence[MemoryMessage]) -> tuple[dict[str, str], list[RowData]]:
+    def _build_transcript(
+        messages: Sequence[MemoryMessage], refs: dict[str, tuple[str, str, str]]
+    ) -> tuple[dict[str, str], list[RowData]]:
         accounts = {(message.platform, message.person_id) for message in messages}
         bots = {account for account in accounts if is_bot_self(*account)}
         names, transcript = {}, []
@@ -273,12 +297,19 @@ class Historian:
             if not bot:
                 names[uid] = message.person_name
             text, visual_descriptions = split_media_text(message.text)
+            media_ids = []
+            for index, (media_type, image_hash) in enumerate(message.media_refs):
+                ref = f"img_{len(refs) + 1}"
+                caption = visual_descriptions[index] if index < len(visual_descriptions) else ""
+                refs[ref] = (media_type, image_hash, caption)
+                media_ids.append(ref)
             transcript.append(
                 dict(
                     uid=uid,
                     nickname="[BOT]" if bot else message.person_name,
                     text=text,
                     visual_descriptions=visual_descriptions,
+                    media_refs=media_ids,
                     time=timestamp_text(message.timestamp),
                 )
             )
@@ -357,6 +388,17 @@ class Historian:
         summary = await self.summarize(session_id, window)
         indexed = await asyncio.to_thread(self.commit, session_id, summary)
         await index_embeddings(self.store, self.cfg, session_id, indexed)
+        await index_visual_assets(self.store, self.cfg, session_id, [key[1] for key, _ in indexed if key[0] == "group_lore"])
+
+
+async def index_visual_assets(
+    store: ChatMemoryStore, cfg: ChatMemoryConfig, session_id: str, lore_ids: Sequence[int]
+) -> None:
+    if not lore_ids or not cfg.image_embedding_task_name:
+        return
+    assets = await asyncio.to_thread(store.visual_assets, lore_ids)
+    for media_type, image_hash in {(a["media_type"], a["image_hash"]) for group in assets.values() for a in group}:
+        await ensure_visual_embedding(store, cfg, session_id, media_type, image_hash)
 
 
 async def index_embeddings(

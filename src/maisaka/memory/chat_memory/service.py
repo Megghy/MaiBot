@@ -14,9 +14,13 @@ from src.config.config import config_manager, global_config
 from src.config.official_configs import ChatMemoryConfig
 from src.services.bot_account_service import is_bot_self
 
-from .admin import ChatMemoryAdmin
+from .admin import ChatMemoryAdmin, MissingRowError, _row_dict
 from .dreamer import Dreamer
-from .historian import HISTORIAN_OVERLAP_LIMIT, Historian, MemoryMessage, WindowBuffer, index_embeddings, message_timestamp
+from .enrichment import enrich_lore_row, enrich_pending
+from .historian import (
+    HISTORIAN_OVERLAP_LIMIT, Historian, MemoryMessage, WindowBuffer, index_embeddings, index_visual_assets,
+    message_timestamp,
+)
 from .prompts import clean_text
 from .retriever import Retriever
 from .store import ChatMemoryStore, resolve_db_path
@@ -92,6 +96,7 @@ class _Runtime:
         self.last_historian_tail: dict[str, list[MemoryMessage]] = {}
         self.historian_tasks: dict[str, asyncio.Task[None]] = {}
         self.dream_tasks: dict[str, asyncio.Task[dict[str, int]]] = {}
+        self.background: dict[asyncio.Task[None], str] = {}
         self.wake = asyncio.Event()
         self.idle = asyncio.Event()
         self.idle.set()
@@ -145,14 +150,13 @@ class _Runtime:
         return len(messages)
 
     async def reset(self, session_id: str) -> None:
-        task = self.historian_tasks.pop(session_id, None)
-        if task is not None:
+        workers = [task for task, sid in self.background.items() if sid == session_id]
+        workers.extend(tasks[session_id] for tasks in (self.historian_tasks, self.dream_tasks) if session_id in tasks)
+        for task in workers:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        dream = self.dream_tasks.pop(session_id, None)
-        if dream is not None:
-            dream.cancel()
-            await asyncio.gather(dream, return_exceptions=True)
+        await asyncio.gather(*workers, return_exceptions=True)
+        self.historian_tasks.pop(session_id, None)
+        self.dream_tasks.pop(session_id, None)
         self.buffers.pop(session_id, None)
         self.windows.pop(session_id, None)
         self.last_historian_tail.pop(session_id, None)
@@ -163,6 +167,23 @@ class _Runtime:
         for key in [k for k in self._known_names if k[0] == session_id]:
             del self._known_names[key]
         self.retriever.invalidate(session_id)
+
+    def _schedule_lore(self, session_id: str, lore_ids: list[int] | None = None) -> None:
+        if self.stopping or lore_ids == []:
+            return
+        task = asyncio.create_task(self._process_lore(session_id, lore_ids))
+        self.background[task] = session_id
+        task.add_done_callback(lambda done: self.background.pop(done, None))
+
+    async def _process_lore(self, session_id: str, lore_ids: list[int] | None) -> None:
+        try:
+            if lore_ids and self.cfg.image_embedding_task_name:
+                await index_visual_assets(self.store, self.cfg, session_id, lore_ids)
+            if self.cfg.web_enrichment_enabled:
+                await enrich_pending(self.store, self.cfg, session_id, lore_ids)
+            self.retriever.invalidate(session_id)
+        except Exception as exc:
+            logger.warning(f"群梗后台处理失败 ({session_id}): {type(exc).__name__}")
 
     def submit(self, session_id: str, windows: Sequence[list[MemoryMessage]]) -> None:
         if windows:
@@ -211,6 +232,7 @@ class _Runtime:
                 self.window_failures.pop(session_id, None)
                 self.window_retry_after.pop(session_id, None)
                 await index_embeddings(self.store, self.cfg, session_id, items)
+                self._schedule_lore(session_id, [key[1] for key, _ in items if key[0] == "group_lore"])
                 self.retriever.invalidate(session_id)
                 self.wake.set()
         finally:
@@ -269,6 +291,7 @@ class _Runtime:
             self.dream_failures.pop(session_id, None)
             self.retry_after.pop(session_id, None)
             self.retriever.invalidate(session_id)
+            self._schedule_lore(session_id)
             return result
         finally:
             self.dream_tasks.pop(session_id)
@@ -287,7 +310,7 @@ class _Runtime:
             if workers:
                 await asyncio.gather(*workers, return_exceptions=True)
         finally:
-            workers = [*self.historian_tasks.values(), *self.dream_tasks.values()]
+            workers = [*self.historian_tasks.values(), *self.dream_tasks.values(), *self.background]
             for worker in workers:
                 worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
@@ -498,6 +521,21 @@ class ChatMemoryService:
                 entry["banter_items"].append(item_ref)
         people = list(grouped.values())
         return {"found": bool(people), "people": people}
+
+    async def enrich_lore(self, row_id: int) -> dict[str, Any]:
+        runtime = self.require_runtime()
+        with runtime.reading():
+            rows = await asyncio.to_thread(
+                runtime.store.rows, "SELECT * FROM group_lore WHERE id = ? AND status != 'forgotten'", (row_id,)
+            )
+            if not rows:
+                raise MissingRowError(row_id)
+            row = dict(rows[0])
+            result = await enrich_lore_row(runtime.store, runtime.cfg, row["session_id"], row, force=True)
+            runtime.retriever.invalidate(row["session_id"])
+            assets = await asyncio.to_thread(runtime.store.visual_assets, [row_id])
+            result["row"] = {**_row_dict(result["row"]), "visual_assets": assets.get(row_id, [])}
+            return result
 
     async def correct_memory(
         self,

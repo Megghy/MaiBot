@@ -710,7 +710,7 @@ def _build_planner_decision_hint(decision: TurnDecision) -> str:
         lines.append(f"- 回复方向与网感参考: {reference}")
     lines.append(
         "- 执行要求: 请按需调用工具（如 web_search、web_fetch、query_chat_history、query_memory、"
-        "query_person_profile 或可用 MCP 工具）补齐事实与前因后果；拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
+        "query_person_profile、reverse_image_search 或可用 MCP 工具）补齐事实与前因后果；拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
         "不要在已有有效结果时反复换词重搜（仅在前次结果为空、明显跑偏或缺少关键细节时才追加检索）。"
         "若核查后判断不适合发言可直接调用 stop()；若决定发言，调用 reply() 时系统会自动保留上述前置语气方向并将你查到的工具结果转交回复器，"
         "reply_reference 仅可补充简短客观事实或留空，禁止代写回复话术或内容指导。"

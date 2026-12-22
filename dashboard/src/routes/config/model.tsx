@@ -113,6 +113,8 @@ import {
 } from './model/deepSeekExtraParams'
 import { ProviderForm } from './modelProvider/ProviderForm'
 import { ProviderSidebar } from './modelProvider/ProviderSidebar'
+import { ImageSearchDialog } from './webSearch/ImageSearchDialog'
+import { ImageSearchTaskCard } from './webSearch/ImageSearchTaskCard'
 import { WebSearchDialog } from './webSearch/WebSearchDialog'
 import { WebSearchTaskCard } from './webSearch/WebSearchTaskCard'
 import type { APIProvider } from './modelProvider/types'
@@ -223,6 +225,7 @@ function ModelConfigPageContent() {
   // 核心领域 hook：models / apiProviders / model_task_config 三份草稿及其全部编排
   const mc = useModelConfig()
   const [webSearchEditor, setWebSearchEditor] = useState<{ name: string | null } | null>(null)
+  const [imageSearchEditor, setImageSearchEditor] = useState<{ name: string | null } | null>(null)
   const {
     // 草稿态
     models,
@@ -349,7 +352,11 @@ function ModelConfigPageContent() {
         (field) =>
           field.type === 'object' &&
           (advancedTaskSettingsVisible || !field.advanced || (taskConfig?.[field.name]?.model_list.length ?? 0) > 0)
-      ).sort((a, b) => Number(a.name === 'web_search') - Number(b.name === 'web_search')) ?? [],
+      ).sort(
+        (a, b) =>
+          Number(a.name === 'web_search' || a.name === 'image_search') -
+          Number(b.name === 'web_search' || b.name === 'image_search')
+      ) ?? [],
     [advancedTaskSettingsVisible, taskConfig, taskConfigSchema]
   )
   const selectedTaskField =
@@ -828,8 +835,11 @@ function ModelConfigPageContent() {
                 onAdd={() => openProviderDialog(null, null)}
                 onAddWebSearch={() => setWebSearchEditor({ name: null })}
                 onEditWebSearch={(name) => setWebSearchEditor({ name })}
+                onAddImageSearch={() => setImageSearchEditor({ name: null })}
+                onEditImageSearch={(name) => setImageSearchEditor({ name })}
                 webConfig={mc.webConfig}
                 assignedWebService={taskConfig?.web_search?.model_list[0] ?? ''}
+                assignedImageService={taskConfig?.image_search?.model_list[0] ?? ''}
               />
 
               <section
@@ -1114,6 +1124,20 @@ function ModelConfigPageContent() {
                         onChange={(names) => updateTaskConfig('web_search', 'model_list', names)}
                         onAdd={() => setWebSearchEditor({ name: null })}
                       />
+                    ) : selectedTaskField.name === 'image_search' ? (
+                      <ImageSearchTaskCard
+                        config={mc.webConfig}
+                        selected={taskConfig.image_search?.model_list[0] ?? ''}
+                        onChange={(names) => updateTaskConfig('image_search', 'model_list', names)}
+                        onAdd={() => setImageSearchEditor({ name: null })}
+                        onEdit={(name) => setImageSearchEditor({ name })}
+                        onSaveLimit={(limit) => {
+                          void mc.saveWebConfig({
+                            ...mc.webConfig,
+                            image_search_daily_limit: limit,
+                          })
+                        }}
+                      />
                     ) : <TaskConfigCard
                       title={selectedTaskMetadata?.title ?? resolveFieldLabel(selectedTaskField, i18n.language)}
                       description={selectedTaskField.description}
@@ -1128,7 +1152,7 @@ function ModelConfigPageContent() {
                       singleModel={selectedTaskSingleModel}
                       dataTour="task-model-select"
                     />}
-                    {selectedTaskField.name !== 'web_search' && (taskConfig[selectedTaskField.name]?.model_list.length ?? 0) > 0 && (
+                    {selectedTaskField.name !== 'web_search' && selectedTaskField.name !== 'image_search' && (taskConfig[selectedTaskField.name]?.model_list.length ?? 0) > 0 && (
                       <TaskUsageStats
                         key={selectedTaskField.name}
                         taskName={selectedTaskField.name}
@@ -2522,6 +2546,15 @@ function ModelConfigPageContent() {
           onSave={mc.saveWebConfig}
         />
       )}
+      {imageSearchEditor && (
+        <ImageSearchDialog
+          config={mc.webConfig}
+          editingName={imageSearchEditor.name}
+          assignedService={taskConfig?.image_search?.model_list[0] ?? ''}
+          onClose={() => setImageSearchEditor(null)}
+          onSave={mc.saveWebConfig}
+        />
+      )}
       {/* 手机页头右上角的「+」：添加模型、厂商与联网服务 */}
       <MobileHeaderActions>
         <MobileAddMenu
@@ -2531,6 +2564,7 @@ function ModelConfigPageContent() {
             { label: '添加嵌入模型', onSelect: () => openAddModelDialog('embedding') },
             { label: '添加 LLM 模型提供商', onSelect: () => openProviderDialog(null, null) },
             { label: '添加联网搜索', onSelect: () => setWebSearchEditor({ name: null }) },
+            { label: '添加以图搜图', onSelect: () => setImageSearchEditor({ name: null }) },
           ]}
         />
       </MobileHeaderActions>

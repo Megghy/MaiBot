@@ -26,7 +26,7 @@ import { SegmentedFilter } from './SegmentedFilter'
 import { formatMemoryTime, useMemoryAction } from './utils'
 
 const TONE_TEXT = { fact: '事实', self_deprecation: '自嘲', joke: '玩笑' } as const
-const LORE_KIND_LABELS = { slang: '黑话', meme: '梗图', gag: '桥段' } as const
+const LORE_KIND_LABELS = { slang: '黑话', meme: '热梗', gag: '桥段' } as const
 
 export function CandidatesTab({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient()

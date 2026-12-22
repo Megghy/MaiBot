@@ -1,4 +1,4 @@
-import { Globe, Plus } from 'lucide-react'
+import { Globe, Image, Plus } from 'lucide-react'
 
 import type { TestConnectionResult } from '@/lib/config-api'
 import { Button } from '@/components/ui/button'
@@ -24,8 +24,11 @@ interface ProviderSidebarProps {
   onAdd: () => void
   onAddWebSearch?: () => void
   onEditWebSearch?: (name: string) => void
+  onAddImageSearch?: () => void
+  onEditImageSearch?: (name: string) => void
   webConfig?: WebSearchConfig
   assignedWebService?: string
+  assignedImageService?: string
 }
 
 export function ProviderSidebar({
@@ -38,10 +41,14 @@ export function ProviderSidebar({
   onAdd,
   onAddWebSearch,
   onEditWebSearch,
+  onAddImageSearch,
+  onEditImageSearch,
   webConfig,
   assignedWebService,
+  assignedImageService,
 }: ProviderSidebarProps) {
   const webServiceNames = Object.keys(webConfig?.services ?? {})
+  const imageServiceNames = Object.keys(webConfig?.image_services ?? {})
   const totalModels = Array.from(modelCounts.values()).reduce((total, count) => total + count, 0)
   const sortedProviders = providers
     .map((provider, index) => ({ provider, index }))
@@ -78,6 +85,7 @@ export function ProviderSidebar({
                 添加 LLM 模型提供商
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={onAddWebSearch}>添加联网搜索</DropdownMenuItem>
+              <DropdownMenuItem onSelect={onAddImageSearch}>添加以图搜图</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -92,6 +100,8 @@ export function ProviderSidebar({
             const value = event.target.value
             if (value.startsWith('web:')) {
               onEditWebSearch?.(value.slice(4))
+            } else if (value.startsWith('img:')) {
+              onEditImageSearch?.(value.slice(4))
             } else {
               onSelectProvider(value.slice(9))
             }
@@ -106,6 +116,11 @@ export function ProviderSidebar({
           {webServiceNames.map((name) => (
             <option key={`web:${name}`} value={`web:${name}`}>
               {name} · 联网搜索
+            </option>
+          ))}
+          {imageServiceNames.map((name) => (
+            <option key={`img:${name}`} value={`img:${name}`}>
+              {name} · 以图搜图
             </option>
           ))}
         </select>
@@ -199,6 +214,23 @@ export function ProviderSidebar({
               </span>
             </span>
             <Globe className="text-muted-foreground h-4 w-5 shrink-0" />
+          </button>
+        ))}
+        {imageServiceNames.map((name) => (
+          <button
+            key={`img:${name}`}
+            data-image-service-row="true"
+            type="button"
+            className="hover:bg-muted flex w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors"
+            onClick={() => onEditImageSearch?.(name)}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{name}</span>
+              <span className="text-muted-foreground block text-xs">
+                以图搜图 · {assignedImageService === name ? '已分配' : '未分配'}
+              </span>
+            </span>
+            <Image className="text-muted-foreground h-4 w-5 shrink-0" />
           </button>
         ))}
       </div>

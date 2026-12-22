@@ -311,7 +311,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
                     candidate_ids=[c["id"]],
                     category=c.get("kind", "").upper(),
                     title=f"{c['title']}{c['id']}" if "title" in c else "",
-                    content=c["content"] * 25,
+                    content=c["content"] * 40,
                     importance=c["id"],
                 )
                 for c in args[3]["candidates"]
@@ -336,7 +336,7 @@ async def test_dreamer_caps(store, cfg, monkeypatch):
     banter = store.rows("SELECT content FROM person_memories WHERE category = 'BANTER'")
     assert all(len(row[0]) <= 56 and row[0].endswith("[梗]") for row in banter)
     lore = store.rows("SELECT content FROM group_lore")
-    assert all(len(row[0]) == 96 for row in lore)
+    assert all(len(row[0]) == 180 for row in lore)
     # 归档的群共梗继续保留冷库索引，不因归档而丢失可检索性。
     assert len(
         store.rows("""

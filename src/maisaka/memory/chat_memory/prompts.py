@@ -31,12 +31,14 @@ visual_descriptions 是识图外观描述。群友明确叫出专有梗名或纠
 按当前窗口提取分层情景摘要、候选和群梗词条更新。只返回 JSON 对象，结构如下：
 {{"compartment": {{"title": "8到16字标题", "p1": "详版摘要（2到4句，保留关键昵称、型号、数字与梗点）", "p2": "简版摘要（1到2句）", "p4": "一句话梗概（最多25字）", "importance": 50}},
  "person_candidates": [{{"uid": "输入中的 uid", "kind": "core 或 banter", "content": "不含昵称前缀的单一事实或梗", "tone_tag": "fact 或 self_deprecation 或 joke"}}],
- "lore_candidates": [{{"title": "梗名", "content": "群共享梗义（最多96字）", "kind": "slang 或 meme 或 gag", "aliases": [], "visual_cues": [], "usage_example": "真人用法示例", "confidence": 0.5, "importance": 60}}],
- "lore_updates": [{{"action": "create 或 revise 或 touch", "target_id": null, "title": "梗名", "content": "完整梗义（最多96字）", "kind": "slang 或 meme", "aliases": [], "visual_cues": [], "usage_example": "真人用法示例", "confidence": 0.9, "importance": 60}}]}}
+ "lore_candidates": [{{"title": "梗名", "content": "群共享梗义（最多180字）", "origin": "有证据的出处（最多48字）", "kind": "slang 或 meme 或 gag", "aliases": [], "keywords": [], "visual_cues": [], "media_refs": [], "usage_example": "真人用法示例", "confidence": 0.5, "importance": 60}}],
+ "lore_updates": [{{"action": "create 或 revise 或 touch", "target_id": null, "title": "梗名", "content": "完整梗义（最多180字）", "origin": "有证据的出处（最多48字）", "kind": "slang 或 meme", "aliases": [], "keywords": [], "visual_cues": [], "media_refs": [], "usage_example": "真人用法示例", "confidence": 0.9, "importance": 60}}]}}
 个人候选每条严格最多 56 字，只写 1 个独立主题，不要在开头重复写该人的昵称，禁止把多个无关话题拼在一条里。
 只记录该 uid 明确表态、自述或亲自发生的经历；严禁给 [BOT] 生成个人候选；多人争论且归属易混的桥段归入 lore_candidates。
 保留高辨识度 core 硬背景（城市/区、职业方向、主力外设硬件、核心常玩游戏、长期习惯）与可复用 banter 互怼细节（踩坑背刺、糗事执念、摸鱼、作息怪癖、名言起哄梗），不要因玩笑或自嘲语气而过滤，按 tone_tag 标注。
-群梗分为 slang（群共享黑话或固定接话）、meme（梗图或外部梗的本群指代）和 gag（可复用名场面）。一次性事件只留在情景摘要；泛化语气和句式不入群梗。
+群梗分为 slang（群共享黑话或固定接话）、meme（流行梗/热梗的本群指代，纯文字或带梗图均可）和 gag（可复用名场面）。一次性事件只留在情景摘要；泛化语气和句式不入群梗。
+origin 只记录有输入证据的简短流行出处，未知留空。aliases 和 keywords 各最多 12 项；keywords 记录有区分度的检索短词。
+media_refs 从 messages 或 overlap_context 的 media_refs 中选择与词条明确对应的 img_N 引用，每条最多三张代表图，无图留空。
 对照 existing_lore 中的既有词条，为每条词条最多提出一个操作：
 - create：当前窗口的真人明确命名，并有明确定义、纠错、语境锚点或图片线索时才新建。图片和上下文可来自 overlap_context。target_id 为 null。
 - revise：当前窗口的真人使用了既有词条并给出新含义、视觉变体或纠错时，引用 existing_lore 的 target_id，输出融合或修正后的完整梗义、别名和视觉线索。删除已证实错误的标签。
@@ -65,7 +67,7 @@ ADD 新词条；UPDATE 修订释义；KEEP 保留现有内容；DROP 舍弃候�
 UPDATE / KEEP / ARCHIVE 需指定 existing 中的 target_id。新候选与现有词条同义时优先 KEEP / UPDATE，归档词条有新候选印证时也可用这两个操作唤醒。
 MERGE 将同义词条合为一个，指定保留词条的 target_id 和要合入的 source_ids（existing 中的其他词条 ID）。
 即使没有候选，也要复核 existing 中所有 needs_review 为 1 的词条，使用 UPDATE 瘦身或纠错、MERGE 合并同源重复、KEEP 确认无须修改，或 ARCHIVE 归档。
-ADD / UPDATE / MERGE 需给出 title（最多 48 字）、content（简洁完整的释义，最多 96 字）、kind（slang 群内黑话、meme 梗图或外部流行梗、gag 可复用群内名场面）、aliases（别名数组）、visual_cues（2 到 8 字的具体视觉或配字短词数组，勿写长句）、usage_example（一句群聊用例，缺失时用空字符串）、confidence（0 到 1）及 importance（0 到 100）。
+ADD / UPDATE / MERGE 需给出 title（最多 48 字）、content（简洁完整的释义，最多 180 字）、origin（有证据的出处，最多 48 字，未知留空）、kind（slang 群内黑话、meme 流行梗/热梗（纯文字或带图均可）、gag 可复用群内名场面）、aliases（别名数组，最多 12 项）、keywords（可检索的短词数组，最多 12 项）、visual_cues（2 到 8 字的具体视觉或配字短词数组，勿写长句）、usage_example（一句群聊用例，缺失时用空字符串）、confidence（0 到 1）及 importance（0 到 100）。
 区分真正同义与仅仅相关的词。保留词义、别名和可识别的视觉线索，去掉事件流水、错误标签和泛化描述。活跃词条最多 {max_lore} 条。"""
 
 

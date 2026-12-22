@@ -99,6 +99,11 @@ export const TASK_CONFIGS = [
     title: '联网搜索 (web_search)',
     description: '使用已分配的联网服务搜索和读取网页',
   },
+  {
+    key: 'image_search' as const,
+    title: '以图搜图 (image_search)',
+    description: '使用已分配的以图搜图服务识别陌生梗图',
+  },
 ] as const
 
 /**

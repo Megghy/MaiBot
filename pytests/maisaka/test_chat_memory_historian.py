@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from src.common.data_models.message_component_data_model import EmojiComponent, ImageComponent
 from src.config.official_configs import ChatMemoryConfig
 from src.maisaka.memory.chat_memory import historian, prompts
 from src.maisaka.memory.chat_memory.historian import Historian, MemoryMessage
@@ -45,6 +46,8 @@ def test_image_description_is_retained_as_memory_message():
 
     assert MemoryMessage.from_message(raw).text == "[图片：站立咧嘴大笑的土拨鼠]"
     assert MemoryMessage.from_message(empty) is None
+    empty.raw_message = SimpleNamespace(components=[ImageComponent(binary_hash="a"), EmojiComponent(binary_hash="b")])
+    assert MemoryMessage.from_message(empty).media_refs == (("image", "a"), ("emoji", "b"))
 
 
 def set_response(monkeypatch, response):
@@ -86,6 +89,28 @@ async def test_historian_keeps_image_description_and_overlap_read_only(store, cf
     assert payload["overlap_context"][0]["visual_descriptions"] == ["站立咧嘴大笑的土拨鼠"]
     assert summary.compartment["msg_count"] == 1
     assert summary.compartment["start_ts"] == summary.compartment["end_ts"]
+
+
+@pytest.mark.asyncio
+async def test_window_local_refs_are_resolved_without_exposing_hashes(store, cfg, monkeypatch):
+    lore = dict(title="异鼠", content="土拨鼠梗图", kind="meme", confidence=0.92)
+    requests = set_response(monkeypatch, response(
+        updates=[dict(lore, action="create", media_refs=["img_2", "img_42"])],
+        candidates=[dict(lore, title="鼠鼠", media_refs=["img_1"])],
+    ))
+    current = MemoryMessage(SID, TS, "qq", "a", "甲", "异鼠[图片：站立]", (("image", "hash-current"),))
+    previous = MemoryMessage(SID, TS - 1, "qq", "b", "乙", "[表情包：大笑]", (("emoji", "hash-old"),))
+    worker = Historian(store, cfg)
+    summary = await worker.summarize(SID, [current], overlap_context=[previous])
+    data = requests[0][1]
+    assert data["messages"][0]["media_refs"] == ["img_1"]
+    assert data["overlap_context"][0]["media_refs"] == ["img_2"]
+    assert "hash-" not in str(data)
+    worker.commit(SID, summary)
+    assert [tuple(row) for row in store.rows("SELECT media_type,image_hash,caption FROM lore_visual_assets")] == [
+        ("emoji", "hash-old", "大笑")
+    ]
+    assert json.loads(store.rows("SELECT media_refs_json FROM lore_candidates")[0][0]) == [["image", "hash-current", "站立"]]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, ArchiveRestore, Edit, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { Archive, ArchiveRestore, Edit, Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,13 +18,19 @@ import { ThinkingIllustration } from '@/components/ui/thinking-illustration'
 import {
   createChatMemoryLore,
   deleteChatMemoryLore,
+  deleteChatMemoryLoreVisualAsset,
+  enrichChatMemoryLore,
   getChatMemoryLore,
+  getChatMemoryMediaUrl,
   setChatMemoryLoreArchived,
   updateChatMemoryLore,
 } from '@/lib/chat-memory-api'
+import { useToast } from '@/hooks/use-toast'
+import { backendApi } from '@/lib/http'
 import type {
   ChatMemoryLore,
   ChatMemoryLoreKind,
+  ChatMemoryLoreVisualAsset,
   ChatMemoryStatusValue,
 } from '@/types/chat-memory'
 
@@ -42,7 +48,7 @@ type LoreKindFilter = 'all' | ChatMemoryLoreKind
 
 const LORE_KIND_LABELS: Record<ChatMemoryLoreKind, string> = {
   slang: '黑话',
-  meme: '梗图',
+  meme: '热梗',
   gag: '桥段',
 }
 
@@ -53,17 +59,33 @@ const LORE_FIELDS: FormFieldSpec[] = [
     kind: 'select',
     options: [
       { value: 'slang', label: '黑话' },
-      { value: 'meme', label: '梗图' },
+      { value: 'meme', label: '热梗' },
       { value: 'gag', label: '桥段' },
     ],
   },
   { name: 'title', label: '梗名', kind: 'text', maxLength: 48 },
-  { name: 'content', label: '释义', kind: 'textarea', maxLength: 96, rows: 3 },
+  {
+    name: 'origin',
+    label: '出处',
+    kind: 'text',
+    maxLength: 48,
+    optional: true,
+    placeholder: '游戏 / 作品 / 平台',
+  },
+  { name: 'content', label: '释义', kind: 'textarea', maxLength: 180, rows: 3 },
   {
     name: 'aliases',
     label: '别名',
     kind: 'text',
-    maxLength: 160,
+    maxLength: 240,
+    optional: true,
+    placeholder: '逗号或顿号分隔',
+  },
+  {
+    name: 'keywords',
+    label: '检索词',
+    kind: 'text',
+    maxLength: 240,
     optional: true,
     placeholder: '逗号或顿号分隔',
   },
@@ -85,6 +107,62 @@ const LORE_FIELDS: FormFieldSpec[] = [
   IMPORTANCE_FIELD,
 ]
 
+function LoreVisualThumb({
+  asset,
+  onDetach,
+}: {
+  asset: ChatMemoryLoreVisualAsset
+  onDetach: () => void
+}) {
+  const [src, setSrc] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    let objectUrl = ''
+    void backendApi
+      .get<Blob>(getChatMemoryMediaUrl(asset.media_type, asset.image_hash), {
+        parse: 'blob',
+        cache: 'force-cache',
+      })
+      .then((blob) => {
+        if (cancelled) return
+        objectUrl = URL.createObjectURL(blob)
+        setSrc(objectUrl)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [asset.image_hash, asset.media_type])
+
+  return (
+    <div className="bg-muted relative h-10 w-10 shrink-0 overflow-hidden rounded border">
+      {src ? (
+        <img
+          src={src}
+          alt={asset.caption || asset.image_hash.slice(0, 8)}
+          title={asset.caption || asset.image_hash}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div className="text-muted-foreground flex h-full w-full items-center justify-center text-[10px]">
+          {asset.media_type === 'emoji' ? '表情' : '图'}
+        </div>
+      )}
+      <button
+        type="button"
+        title="解除关联"
+        aria-label="解除关联"
+        onClick={onDetach}
+        className="bg-background/85 text-foreground hover:bg-destructive hover:text-destructive-foreground absolute top-0 right-0 flex h-4 w-4 items-center justify-center rounded-bl opacity-0 transition-opacity group-hover:opacity-100"
+      >
+        <X className="h-2.5 w-2.5" />
+      </button>
+    </div>
+  )
+}
+
 export function LoreTab({
   sessionId,
   search,
@@ -99,11 +177,13 @@ export function LoreTab({
   onConfirm: (request: ConfirmRequest) => void
 }) {
   const queryClient = useQueryClient()
+  const { toast } = useToast()
   const run = useMemoryAction()
   const [status, setStatus] = useState<ChatMemoryStatusValue>('active')
   const [kindFilter, setKindFilter] = useState<LoreKindFilter>('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
+  const [enrichingId, setEnrichingId] = useState<number | null>(null)
   const query = useQuery({
     queryKey: ['chat-memory', sessionId, 'lore', status, kindFilter, search, page, pageSize],
     queryFn: () =>
@@ -127,8 +207,10 @@ export function LoreTab({
         ? {
             kind: lore.kind,
             title: lore.title,
+            origin: lore.origin ?? '',
             content: lore.content,
             aliases: lore.aliases.join('、'),
+            keywords: (lore.keywords ?? []).join('、'),
             visual_cues: lore.visual_cues.join('、'),
             usage_example: lore.usage_example ?? '',
             importance: lore.importance,
@@ -136,8 +218,10 @@ export function LoreTab({
         : {
             kind: 'slang',
             title: '',
+            origin: '',
             content: '',
             aliases: '',
+            keywords: '',
             visual_cues: '',
             usage_example: '',
             importance: 60,
@@ -147,8 +231,10 @@ export function LoreTab({
         const body = {
           kind: String(values.kind) as ChatMemoryLoreKind,
           title: String(values.title).trim(),
+          origin: String(values.origin ?? '').trim(),
           content: String(values.content).trim(),
           aliases: parseMemoryTags(values.aliases),
+          keywords: parseMemoryTags(values.keywords),
           visual_cues: parseMemoryTags(values.visual_cues),
           usage_example: String(values.usage_example ?? '').trim(),
           importance: Number(values.importance),
@@ -183,6 +269,31 @@ export function LoreTab({
       },
     })
 
+  const detachAsset = async (loreId: number, assetId: number) => {
+    if (await run(() => deleteChatMemoryLoreVisualAsset(loreId, assetId), '已解除关联')) {
+      await refresh()
+    }
+  }
+
+  const enrichLore = async (lore: ChatMemoryLore) => {
+    setEnrichingId(lore.id)
+    try {
+      const result = await run(() => enrichChatMemoryLore(lore.id))
+      if (result) {
+        toast({
+          title: result.enriched
+            ? '已联网补全'
+            : result.status === 'no_match'
+              ? '未匹配到明确出处'
+              : '未执行补全',
+        })
+        await refresh()
+      }
+    } finally {
+      setEnrichingId((current) => (current === lore.id ? null : current))
+    }
+  }
+
   return (
     <DataPanel padding="none" inset className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
@@ -206,7 +317,7 @@ export function LoreTab({
           options={[
             { value: 'all', label: '全部' },
             { value: 'slang', label: '黑话' },
-            { value: 'meme', label: '梗图' },
+            { value: 'meme', label: '热梗' },
             { value: 'gag', label: '桥段' },
           ]}
         />
@@ -228,7 +339,7 @@ export function LoreTab({
             <col className="w-16" />
             <col className="w-14" />
             <col className="w-28" />
-            <col className="w-24" />
+            <col className="w-28" />
           </colgroup>
           <TableHeader>
             <TableRow>
@@ -267,26 +378,54 @@ export function LoreTab({
                         {lore.title}
                       </span>
                     </div>
+                    {lore.origin && (
+                      <div className="text-muted-foreground mt-1 truncate text-xs" title={lore.origin}>
+                        {lore.origin}
+                      </div>
+                    )}
                     {lore.aliases.length > 0 && (
-                      <div className="text-muted-foreground mt-1 truncate text-xs" title={lore.aliases.join(' / ')}>
+                      <div className="text-muted-foreground mt-0.5 truncate text-xs" title={lore.aliases.join(' / ')}>
                         {lore.aliases.join(' / ')}
                       </div>
                     )}
                   </TableCell>
                   <TableCell className="break-words whitespace-normal align-top">
-                    <div>{lore.content}</div>
-                    {lore.visual_cues.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {lore.visual_cues.map((cue) => (
-                          <span
-                            key={cue}
-                            className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[11px]"
-                          >
-                            {cue}
-                          </span>
-                        ))}
+                    <div className="flex items-start gap-2">
+                      {(lore.visual_assets?.length ?? 0) > 0 && (
+                        <div className="flex shrink-0 gap-1">
+                          {lore.visual_assets.map((asset) => (
+                            <LoreVisualThumb
+                              key={asset.id}
+                              asset={asset}
+                              onDetach={() => void detachAsset(lore.id, asset.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div>{lore.content}</div>
+                        {((lore.keywords?.length ?? 0) > 0 || lore.visual_cues.length > 0) && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(lore.keywords ?? []).map((kw) => (
+                              <span
+                                key={`kw:${kw}`}
+                                className="bg-primary/10 text-primary rounded px-1.5 py-0.5 text-[11px]"
+                              >
+                                {kw}
+                              </span>
+                            ))}
+                            {lore.visual_cues.map((cue) => (
+                              <span
+                                key={`vc:${cue}`}
+                                className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[11px]"
+                              >
+                                {cue}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-center tabular-nums">{lore.importance}</TableCell>
                   <TableCell className="text-center tabular-nums">{lore.seen_count}</TableCell>
@@ -295,6 +434,20 @@ export function LoreTab({
                   </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1 opacity-60 group-hover:opacity-100">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        title="联网补全"
+                        aria-label="联网补全"
+                        disabled={enrichingId === lore.id}
+                        onClick={() => void enrichLore(lore)}
+                      >
+                        {enrichingId === lore.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
                       <Button
                         variant="ghost"
                         size="icon-xs"

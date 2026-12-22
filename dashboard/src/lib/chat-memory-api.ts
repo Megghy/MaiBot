@@ -118,8 +118,10 @@ export function createChatMemoryLore(body: {
   session_id: string
   kind: ChatMemoryLoreKind
   title: string
+  origin?: string
   content: string
   aliases?: string[]
+  keywords?: string[]
   visual_cues?: string[]
   usage_example?: string
   importance: number
@@ -132,11 +134,32 @@ export function updateChatMemoryLore(
   body: Partial<
     Pick<
       ChatMemoryLore,
-      'kind' | 'title' | 'content' | 'aliases' | 'visual_cues' | 'usage_example' | 'importance'
+      'kind' | 'title' | 'origin' | 'content' | 'aliases' | 'keywords' | 'visual_cues' | 'usage_example' | 'importance'
     >
   >
 ): Promise<ChatMemoryLore> {
   return backendApi.patch(`${API_BASE}/lore/${id}`, { body, errorMessage: '保存群梗失败' })
+}
+
+export function deleteChatMemoryLoreVisualAsset(
+  loreId: number,
+  assetId: number
+): Promise<{ deleted: number }> {
+  return backendApi.delete(`${API_BASE}/lore/${loreId}/visual-assets/${assetId}`, {
+    errorMessage: '解除代表图关联失败',
+  })
+}
+
+export function enrichChatMemoryLore(
+  loreId: number
+): Promise<{ enriched: boolean; status: string; row: ChatMemoryLore }> {
+  return backendApi.post(`${API_BASE}/lore/${loreId}/enrich`, {
+    errorMessage: '联网补全失败',
+  })
+}
+
+export function getChatMemoryMediaUrl(mediaType: 'image' | 'emoji', imageHash: string): string {
+  return `${API_BASE}/media/${encodeURIComponent(mediaType)}/${encodeURIComponent(imageHash)}`
 }
 
 export function setChatMemoryLoreArchived(id: number, archived: boolean): Promise<ChatMemoryLore> {

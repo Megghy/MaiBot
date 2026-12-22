@@ -3436,6 +3436,46 @@ class ChatMemoryConfig(ConfigBase):
     )
     """用于文本向量检索的 Embedding 任务名。"""
 
+    image_embedding_task_name: str = Field(
+        default="image_embedding",
+        json_schema_extra={
+            "label": {"zh_CN": "图像向量化任务名", "en_US": "Image embedding task name"},
+            "x-widget": "input",
+        },
+    )
+    """用于视觉记忆向量检索的图像 Embedding 任务名。"""
+
+    visual_image_threshold: float = Field(
+        default=0.72,
+        ge=0.0,
+        le=1.0,
+        json_schema_extra={
+            "label": {"zh_CN": "视觉记忆图像阈值", "en_US": "Visual memory image threshold"},
+            "x-widget": "number",
+        },
+    )
+    """视觉记忆图像向量召回的最低相似度。"""
+
+    web_enrichment_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "label": {"zh_CN": "启用联网补全", "en_US": "Enable web enrichment"},
+            "x-widget": "switch",
+        },
+    )
+    """允许后台使用已分配的 web_search 服务补全群梗来源。"""
+
+    web_enrichment_daily_limit: int = Field(
+        default=5,
+        ge=0,
+        le=50,
+        json_schema_extra={
+            "label": {"zh_CN": "联网补全每日上限", "en_US": "Daily web enrichment limit"},
+            "x-widget": "number",
+        },
+    )
+    """每个会话每天允许调用联网补全的次数。"""
+
     window_max_messages: int = Field(
         default=45,
         ge=10,

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 from typing import Annotated, Any, List, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlmodel import select
+import asyncio
 
 from src.chat.message_receive.chat_manager import chat_manager
 from src.common.database.database import get_db_session
@@ -21,6 +22,7 @@ from src.maisaka.memory.chat_memory.admin import (
 from src.maisaka.memory.chat_memory.historian import index_embeddings
 from src.maisaka.memory.chat_memory.service import ChatMemoryDisabledError, chat_memory_service
 from src.maisaka.memory.chat_memory.store import resolve_db_path
+from src.maisaka.memory.chat_memory.visual import resolve_media_path
 from src.webui.dependencies import require_auth
 from src.webui.session_display import build_session_display_name_cache
 
@@ -28,7 +30,8 @@ router = APIRouter(prefix="/chat-memory", tags=["chat-memory"], dependencies=[De
 
 LoreKind = Literal["slang", "meme", "gag"]
 LoreTerm = Annotated[str, Field(min_length=1, max_length=32)]
-LoreTags = Annotated[List[LoreTerm], Field(max_length=8)]
+LoreTags = Annotated[List[LoreTerm], Field(max_length=12)]
+VisualCues = Annotated[List[LoreTerm], Field(max_length=8)]
 
 
 class PersonCreate(BaseModel):
@@ -51,9 +54,11 @@ class LoreCreate(BaseModel):
     session_id: str = Field(..., min_length=1)
     kind: LoreKind = "gag"
     title: str = Field(..., min_length=1, max_length=48)
-    content: str = Field(..., min_length=1, max_length=96)
+    content: str = Field(..., min_length=1, max_length=180)
+    origin: str = Field("", max_length=48)
     aliases: LoreTags = Field(default_factory=list)
-    visual_cues: LoreTags = Field(default_factory=list)
+    keywords: LoreTags = Field(default_factory=list)
+    visual_cues: VisualCues = Field(default_factory=list)
     usage_example: str = Field("", max_length=120)
     importance: int = Field(60, ge=0, le=100)
 
@@ -61,9 +66,11 @@ class LoreCreate(BaseModel):
 class LorePatch(BaseModel):
     kind: LoreKind | None = None
     title: str | None = Field(None, min_length=1, max_length=48)
-    content: str | None = Field(None, min_length=1, max_length=96)
+    content: str | None = Field(None, min_length=1, max_length=180)
+    origin: str | None = Field(None, max_length=48)
     aliases: LoreTags | None = None
-    visual_cues: LoreTags | None = None
+    keywords: LoreTags | None = None
+    visual_cues: VisualCues | None = None
     usage_example: str | None = Field(None, max_length=120)
     importance: int | None = Field(None, ge=0, le=100)
 
@@ -249,6 +256,34 @@ async def restore_lore(row_id: int):
 @router.delete("/lore/{row_id}")
 async def delete_lore(row_id: int):
     return await _delete("group_lore", row_id)
+
+
+@router.delete("/lore/{row_id}/visual-assets/{asset_id}")
+def delete_visual_asset(row_id: int, asset_id: int):
+    runtime = _runtime()
+    session_id = runtime.store.delete_visual_asset(row_id, asset_id)
+    if session_id is None:
+        raise _missing()
+    runtime.retriever.invalidate(session_id)
+    return {"deleted": 1}
+
+
+@router.post("/lore/{row_id}/enrich")
+async def enrich_lore(row_id: int):
+    _runtime()
+    try:
+        return await chat_memory_service.enrich_lore(row_id)
+    except MissingRowError as exc:
+        raise _missing() from exc
+
+
+@router.get("/media/{media_type}/{image_hash}")
+def media(media_type: Literal["image", "emoji"], image_hash: Annotated[str, Path(pattern=r"^[a-fA-F0-9]+$")]):
+    _runtime()
+    path = resolve_media_path(media_type, image_hash)
+    if path is None:
+        raise _missing()
+    return FileResponse(path)
 
 
 @router.patch("/compartments/{row_id}")

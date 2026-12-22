@@ -101,7 +101,9 @@ def _parse_local_time_to_utc_iso(raw_value: Any, *, end_of_day: bool = False) ->
     raise ValueError(f"时间格式无效：{text}，请使用 YYYY/MM/DD 或 YYYY/MM/DD HH:mm。")
 
 
-def _title_with_aliases(title: str, aliases: List[str]) -> str:
+def _format_lore_title(title: str, origin: str, aliases: List[str]) -> str:
+    if origin:
+        title = f"{title} [{origin}]"
     return f"{title}（亦称：{' / '.join(aliases)}）" if aliases else title
 
 
@@ -126,8 +128,9 @@ def _format_chat_memory_hit(hit: Dict[str, Any], aliases: List[str]) -> tuple[st
         return "历史片段", f"{tag} {label}{content}"
 
     if target_type == "group_lore":
-        if aliases:
-            label = f"{_title_with_aliases(title, aliases)} · "
+        origin = hit.get("origin", "")
+        if origin or aliases:
+            label = f"{_format_lore_title(title, origin, aliases[:4])} · "
         else:
             label = f"{title} · " if title and not content.startswith(title) else ""
         return "群共梗", f"[群共梗{ref_suffix}] {label}{content}"
@@ -261,7 +264,10 @@ def _build_chat_memory_result(
             "vector_score": hit.get("vector_score"),
         }
         if is_lore:
-            structured_hit.update(kind=hit["kind"], aliases=aliases)
+            structured_hit.update(
+                kind=hit["kind"], aliases=aliases, origin=hit.get("origin", ""),
+                keywords=json.loads(hit.get("keywords_json", "[]")),
+            )
         structured_hits.append(structured_hit)
 
     structured_content["hits"] = structured_hits
@@ -315,7 +321,8 @@ def _build_replyer_memory_reference(structured_content: Dict[str, Any]) -> str:
             continue
         hit_type = str(raw_hit.get("type") or "").strip()
         title = str(raw_hit.get("title") or "").strip()
-        title = _title_with_aliases(title, raw_hit.get("aliases", []))
+        if raw_hit.get("target_type") == "group_lore":
+            title = _format_lore_title(title, raw_hit["origin"], raw_hit["aliases"][:4])
         label_parts = [part for part in (title, hit_type) if part]
         label = f"（{' / '.join(label_parts)}）" if label_parts else ""
         normalized_content = " ".join(content.split())

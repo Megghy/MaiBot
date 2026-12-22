@@ -1,9 +1,19 @@
 """联网服务配置，作为 model_config.toml 的独立 web 配置节。"""
 
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from src.config.config_base import ConfigBase, Field
+
+
+def _validate_service_base_url(base_url: str, label: str) -> None:
+    if not base_url:
+        return
+    parts = urlsplit(base_url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+        raise ValueError(f"{label} base_url 必须是无用户名和密码的 HTTP(S) 地址")
+    if "?" in base_url or "#" in base_url:
+        raise ValueError(f"{label} base_url 不能包含查询参数或片段")
 
 
 class WebServiceConfig(ConfigBase):
@@ -32,14 +42,36 @@ class WebServiceConfig(ConfigBase):
     """StepSearch 搜索类别；留空不传递类别。"""
 
     def model_post_init(self, context: Any = None) -> None:
-        if self.base_url:
-            parts = urlsplit(self.base_url)
-            if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
-                raise ValueError("联网服务 base_url 必须是无用户名和密码的 HTTP(S) 地址")
-            if parts.query or parts.fragment:
-                raise ValueError("联网服务 base_url 不能包含查询参数或片段")
+        _validate_service_base_url(self.base_url, "联网服务")
         if self.adapter == "stepsearch_mcp" and (self.api_key or self.base_url):
             raise ValueError("StepSearch MCP 请使用 server_ref，地址和密钥在 MCP 连接中配置")
+        super().model_post_init(context)
+
+
+class ImageSearchServiceConfig(ConfigBase):
+    adapter: Literal["serpapi_lens", "google_vision"] = "serpapi_lens"
+    """以图搜图服务协议。"""
+
+    base_url: str = ""
+    """HTTP API 根地址；留空使用适配器的官方地址。"""
+
+    api_key: str = Field(default="", repr=False)
+    """HTTP API 密钥；分配服务时必填。"""
+
+    timeout: float = Field(default=45.0, gt=0, le=180)
+    """以图搜图一次调用的总时限，单位秒。"""
+
+    hl: str = "zh-cn"
+    """Google Lens 搜索语言。"""
+
+    country: str = "cn"
+    """Google Lens 搜索地区。"""
+
+    fallback_bing: bool = True
+    """Google Lens 无匹配结果时，使用同一张已上传图片查询 Bing。"""
+
+    def model_post_init(self, context: Any = None) -> None:
+        _validate_service_base_url(self.base_url, "以图搜图服务")
         super().model_post_init(context)
 
 
@@ -50,16 +82,50 @@ class WebConfig(ConfigBase):
     services: Dict[str, WebServiceConfig] = Field(default_factory=dict)
     """联网服务定义；仅添加服务不会启用工具，需要在功能分配中选择。"""
 
+    image_services: Dict[str, ImageSearchServiceConfig] = Field(default_factory=dict)
+    """以图搜图服务定义；在 image_search 功能分配中选择后启用。"""
+
+    image_search_daily_limit: int = Field(default=20, ge=0, le=200)
+    """每个群每天允许调用外部以图搜图的次数；0 表示不允许调用。"""
+
     def model_post_init(self, context: Any = None) -> None:
-        for name in self.services:
-            if not name.strip() or name != name.strip():
-                raise ValueError("联网服务名称不能为空或包含首尾空格")
+        for services, label in ((self.services, "联网服务"), (self.image_services, "以图搜图服务")):
+            if any(not name or name != name.strip() for name in services):
+                raise ValueError(f"{label}名称不能为空或包含首尾空格")
         super().model_post_init(context)
 
 
 class WebSearchTaskConfig(ConfigBase):
     model_list: List[str] = Field(default_factory=list, max_length=1)
     """选择一个 web.services 中的联网服务名称；留空不开放统一联网工具。"""
+
+
+class ImageSearchTaskConfig(ConfigBase):
+    model_list: List[str] = Field(default_factory=list, max_length=1)
+    """选择一个 web.image_services 中的以图搜图服务名称；留空时关闭功能。"""
+
+
+class ImageSearchRuntimeConfig(ConfigBase):
+    enabled: bool = False
+    """是否已分配以图搜图服务。"""
+
+    service: Optional[ImageSearchServiceConfig] = None
+    """已分配的以图搜图服务；未分配时为空。"""
+
+    daily_limit: int = 20
+    """当前 web.image_search_daily_limit 配额。"""
+
+
+def resolve_image_search_config(config: WebConfig, task: ImageSearchTaskConfig) -> ImageSearchRuntimeConfig:
+    if not task.model_list:
+        return ImageSearchRuntimeConfig(service=None, daily_limit=config.image_search_daily_limit)
+    selected = task.model_list[0]
+    service = config.image_services.get(selected)
+    if service is None:
+        raise ValueError(f"image_search 引用了不存在的以图搜图服务：{selected}，请先取消该功能分配")
+    if not service.api_key.strip():
+        raise ValueError(f"以图搜图服务 {selected} 缺少 api_key")
+    return ImageSearchRuntimeConfig(enabled=True, service=service.model_copy(), daily_limit=config.image_search_daily_limit)
 
 
 def resolve_web_search_config(config: WebConfig, task: WebSearchTaskConfig) -> "WebRuntimeConfig":

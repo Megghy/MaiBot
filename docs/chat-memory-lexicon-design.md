@@ -156,7 +156,40 @@ ALTER TABLE lore_candidates ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;
 
 ---
 
-## 4. 实施分步与验收标准
+## 5. v3 升级：多模态视觉记忆、厚索引薄注入、联网查梗（3A）与以图搜图（3B）
+
+> 状态：实施中（2026-12-22）
+
+### 5.1 实测标定结论
+- **`qwen3-vl-embedding`（Alibaba DashScope，2560 维，预处理 `chat_memory_v1`）**：
+  - `异鼠` 原图 vs 漫画中栏裁剪：`0.9408`；vs 无字脸部裁剪：`0.7612`；无字裁剪 vs 水平翻转：`0.9475`。
+  - 4 张无关梗图/表情包（含 `"鼠鼠生气了"` 橘猫表情包）：`0.1081–0.3243`。
+  - 默认视觉图像阈值：`visual_image_threshold = 0.72`（归档 `+0.06`）。
+- **SerpApi Google Lens**：`POST https://serpapi.com/image` 直传压缩 JPEG（≤450 KB）取 `image_id`，再调 `GET /search.json?engine=google_lens`；无字裁剪 `异鼠` 首位命中 `养鼠鼠三角州 | TikTok`。
+- **Google Cloud Vision (`WEB_DETECTION`)**：保留多适配器支持（`X-Goog-Api-Key` header + base64），可与 SerpApi 随时切换对比。
+
+### 5.2 第一层：多模态视觉记忆 + 表情包接入（纯本地）
+- **放开表情包描述**：`split_media_text()` 同时解析 `[图片：...]` 与 `[表情包: ...]`，仅丢弃无描述空占位。
+- **`MemoryMessage.media_refs`**：保留 `(media_type, image_hash)` 元组，Historian 转写注入 `img_1..img_N` 短期引用，支持 `lore_updates`/`lore_candidates` 绑定代表图（每词条最多 3 张）。
+- **新增表**：
+  - `lore_visual_assets(id, session_id, lore_id, media_type, image_hash, caption, source, created_at, UNIQUE(lore_id, image_hash))`
+  - `visual_embeddings(image_hash, media_type, model_key, embedding BLOB, updated_at, PRIMARY KEY(image_hash, model_key))`
+- **零浪费双路召回**：本群无任何已绑定代表图时 0 次 `image_embedding` 调用；有资产时先查 `image_hash` 精确命中（0 调用），再跑 `qwen3-vl-embedding` 图→图余弦召回，命中后绕过纯文本视觉线索门控。
+
+### 5.3 第二层：厚索引、薄注入
+- `group_lore` 增量新增 `origin`（≤48 字）、`keywords_json`（≤12 项）、`enrichment_status`、`enriched_at`；`lore_candidates` 新增 `origin`、`keywords_json`、`media_refs_json`。
+- `content` 上限放宽至 `180` 字，`aliases`/`keywords` 上限 `12` 项。
+- `build_canonical_lore_document` 索引全量字段；Replyer 注入维持精简格式：`- [过往群梗] {title} [{origin}]（亦称：{aliases[:4]}）：{content}`。
+
+### 5.4 第三层 3A：后台异步文本查梗补全
+- 复用 `WebSearchService`（`model_task_config.web_search`），仅对 `kind in ('meme', 'slang')` 且 `enrichment_status == ''`、缺出处或低置信度的词条异步触发一次查询（query ≤100 字，兼容 DeepSeek 128 字限制）。
+- 受 `web_enrichment_enabled` 与 `web_enrichment_daily_limit`（默认 5 次/日/会话）约束；`memory` 模型严格校验 `matched: bool`，不匹配标 `no_match` 不改写。
+
+### 5.5 第三层 3B：受控按需以图搜图工具
+- 配置放在 `model_config.toml`：`web.image_services`、`web.image_search_daily_limit`（默认 20）、`model_task_config.image_search`（最多选 1 个服务，适配器支持 `serpapi_lens` 与 `google_vision`）。
+- 缓存与配额表：`reverse_image_cache(image_hash, adapter, result_json, created_at)`、`reverse_image_usage(id, session_id, adapter, image_hash, created_at)`。
+- Planner 工具 `reverse_image_search`（仅分配服务后启用）：依次执行本地视觉记忆查重 → 外部结果缓存命中 → VLM 描述隐私拦截（生活实拍/聊天截图/订单/二维码/证件禁外发） → 单群日限额 → 外部调用并缓存。
+- `manage_memory` 新增 `action="remember_meme"`，可将确认的梗图定义连同 `image_hash` 写入 `group_lore` 并立即建立视觉向量。
 
 1. **阶段一：剪除旧 `expression` / `jargon` 运行时死链路**
    - 移除后台向量服务、裁切历史学习器、Planner 专用黑话匹配与内置学习 Hook，保留配置解析兼容与旧表只读。

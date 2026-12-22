@@ -6,7 +6,14 @@ from typing import Any, Dict, List, Tuple
 import json
 import sqlite3
 
-from .lexicon import build_canonical_lore_document, clean_lore_tags, normalize_lore_key
+from .lexicon import (
+    LORE_CONTENT_LIMIT,
+    LORE_ORIGIN_LIMIT,
+    LORE_TAG_FIELDS,
+    build_canonical_lore_document,
+    clean_lore_tags,
+    normalize_lore_key,
+)
 from .store import ChatMemoryStore, MemoryKey
 
 _TABLES = {"person_memory": "person_memories", "group_lore": "group_lore", "compartment": "compartments"}
@@ -37,7 +44,7 @@ class Mutation:
 
 def _row_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
-    for field in ("participants", "provenance", "aliases", "visual_cues"):
+    for field in ("participants", "provenance", "aliases", "keywords", "visual_cues", "media_refs"):
         column = f"{field}_json"
         if column in result:
             result[field] = json.loads(result.pop(column))
@@ -67,9 +74,12 @@ def _lore_values(
             if existing is not None and (previous is None or existing["id"] != previous["id"]):
                 raise LoreConflictError("本会话已存在同名群梗")
             result["canonical_key"] = key
-    for field in ("aliases", "visual_cues"):
+    for field, limit in (("origin", LORE_ORIGIN_LIMIT), ("content", LORE_CONTENT_LIMIT)):
         if field in result:
-            result[f"{field}_json"] = json.dumps(clean_lore_tags(result.pop(field)), ensure_ascii=False)
+            result[field] = result[field][:limit]
+    for field, limit in LORE_TAG_FIELDS.items():
+        if field in result:
+            result[f"{field}_json"] = json.dumps(clean_lore_tags(result.pop(field), limit=limit), ensure_ascii=False)
     return result
 
 
@@ -186,16 +196,21 @@ class ChatMemoryAdmin:
             params.append(kind)
         if search:
             where.append(
-                "(title LIKE ? OR content LIKE ? OR usage_example LIKE ? "
+                "(title LIKE ? OR content LIKE ? OR origin LIKE ? OR usage_example LIKE ? "
                 "OR EXISTS (SELECT 1 FROM json_each(aliases_json) WHERE value LIKE ?) "
+                "OR EXISTS (SELECT 1 FROM json_each(keywords_json) WHERE value LIKE ?) "
                 "OR EXISTS (SELECT 1 FROM json_each(visual_cues_json) WHERE value LIKE ?))"
             )
-            params.extend([f"%{search}%"] * 5)
-        return self._page(
+            params.extend([f"%{search}%"] * 7)
+        items, total = self._page(
             "group_lore", " AND ".join(where), params,
             "status = 'active' DESC, importance DESC, seen_count DESC, updated_at DESC, id DESC",
             page, page_size,
         )
+        assets = self.store.visual_assets([item["id"] for item in items])
+        for item in items:
+            item["visual_assets"] = assets.get(item["id"], [])
+        return items, total
 
     def _page(
         self, table: str, condition: str, params: list[Any], order: str, page: int, page_size: int,
@@ -344,8 +359,9 @@ class ChatMemoryAdmin:
 
             now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             values = {"content": clean_content, "updated_at": now}
-            if target_type == "group_lore" and clean_title:
-                values["title"] = clean_title
+            if target_type == "group_lore":
+                if clean_title:
+                    values["title"] = clean_title
                 values = _lore_values(db, session_id, values, row)
             self.store.update(db, table, row_id, values)
             updated = db.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()

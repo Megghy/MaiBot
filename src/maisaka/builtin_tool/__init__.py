@@ -22,6 +22,9 @@ from .read_tool_result import get_tool_spec as get_read_tool_result_tool_spec
 from .read_tool_result import handle_tool as handle_read_tool_result_tool
 from .reply import get_tool_spec as get_reply_tool_spec
 from .reply import handle_tool as handle_reply_tool
+from .reverse_image_search import get_tool_spec as get_reverse_image_search_tool_spec
+from .reverse_image_search import handle_tool as handle_reverse_image_search_tool
+from .reverse_image_search import reverse_image_search_available
 from .send_emoji import get_tool_spec as get_send_emoji_tool_spec
 from .send_emoji import handle_tool as handle_send_emoji_tool
 from .show_emoji_list import get_tool_spec as get_show_emoji_list_tool_spec
@@ -93,6 +96,10 @@ def _get_manage_memory_tool_spec() -> ToolSpec:
     return get_manage_memory_tool_spec(enabled=_is_chat_memory_enabled())
 
 
+def _get_reverse_image_search_tool_spec() -> ToolSpec:
+    return get_reverse_image_search_tool_spec(enabled=reverse_image_search_available())
+
+
 BUILTIN_TOOL_ENTRIES: List[BuiltinToolEntry] = [
     BuiltinToolEntry("wait", get_wait_tool_spec, handle_wait_tool, stage="both"),
     BuiltinToolEntry("stop", get_stop_tool_spec, handle_stop_tool, stage="action"),
@@ -106,6 +113,10 @@ BUILTIN_TOOL_ENTRIES: List[BuiltinToolEntry] = [
     ),
     BuiltinToolEntry("query_chat_history", get_query_chat_history_tool_spec, handle_query_chat_history_tool, stage="action"),
     BuiltinToolEntry("query_memory", _get_query_memory_tool_spec, handle_query_memory_tool, stage="action"),
+    BuiltinToolEntry(
+        "reverse_image_search", _get_reverse_image_search_tool_spec, handle_reverse_image_search_tool,
+        stage="action", chat_scope="group",
+    ),
     BuiltinToolEntry(
         "query_person_profile",
         _get_query_person_profile_tool_spec,
@@ -155,6 +166,8 @@ def _get_builtin_tool_entries(
 def _is_builtin_tool_enabled_by_config(entry: BuiltinToolEntry) -> bool:
     """根据全局配置判断内置工具是否应暴露。"""
 
+    if entry.name == "reverse_image_search":
+        return reverse_image_search_available()
     if entry.name == "show_emoji_list":
         return global_config.emoji.use_new_send_logic
     if entry.name == "send_emoji":

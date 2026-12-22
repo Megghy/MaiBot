@@ -142,7 +142,9 @@ def test_lore_lexicon_search_and_update(api):
         "session_id": SID,
         "kind": "meme",
         "title": "异鼠",
-        "content": "群友用来调侃游戏主播的梗图。" * 4,
+        "content": "群友用来调侃游戏主播的梗图。" * 10,
+        "origin": "游戏直播",
+        "keywords": [f"关键词{index}" for index in range(12)],
         "aliases": ["鼠鼠", "三角洲鼠鼠"],
         "visual_cues": ["土拨鼠", "露齿大笑"],
         "usage_example": "都是异鼠谁能绷住",
@@ -160,8 +162,8 @@ def test_lore_lexicon_search_and_update(api):
     assert store.search_fts(SID, "露齿大笑", 5) == [key]
 
     params = {"session_id": SID, "kind": "meme"}
-    for term in ("三角洲鼠鼠", "露齿大笑", "谁能绷住"):
-        assert client.get(path, params={**params, "search": term}).json()["items"] == [item]
+    for term in ("三角洲鼠鼠", "露齿大笑", "谁能绷住", "游戏直播", "关键词11"):
+        assert client.get(path, params={**params, "search": term}).json()["items"] == [{**item, "visual_assets": []}]
     assert client.get(path, params={**params, "kind": "slang"}).json()["total"] == 0
     assert client.get(path, params={**params, "kind": "unknown"}).status_code == 422
 
@@ -172,6 +174,37 @@ def test_lore_lexicon_search_and_update(api):
     assert edited.json()["usage_example"] == body["usage_example"]
     assert store.search_fts(SID, "三角洲鼠鼠", 5) == []
     assert store.search_fts(SID, "站立的旱獭", 5) == [key]
+
+
+def test_lore_media_and_manual_enrichment(api, monkeypatch, tmp_path):
+    client, store, _ = api
+    root = "/api/webui/chat-memory"
+    body = {"session_id": SID, "title": "异鼠", "content": "土拨鼠", "kind": "meme"}
+    row_id = client.post(f"{root}/lore", json=body).json()["id"]
+    store.attach_visual_asset(SID, row_id, "emoji", "abcdef", "大笑")
+    item = client.get(f"{root}/lore", params={"session_id": SID}).json()["items"][0]
+    asset, = item["visual_assets"]
+    assert asset["caption"] == "大笑"
+
+    async def enrich(store, cfg, sid, row, *, force):
+        assert force and sid == SID and row["id"] == row_id
+        return {"enriched": False, "status": "no_match", "row": row}
+
+    monkeypatch.setattr(service_module, "enrich_lore_row", enrich)
+    assert client.post(f"{root}/lore/{row_id}/enrich").json() == {
+        "enriched": False, "status": "no_match", "row": item,
+    }
+    path = tmp_path / "media.jpg"
+    path.write_bytes(b"stored media")
+    monkeypatch.setattr(router_module, "resolve_media_path", lambda kind, key: path if key == "abcdef" else None)
+    assert client.get(f"{root}/media/emoji/abcdef").content == path.read_bytes()
+    assert client.get(f"{root}/media/image/aaa").status_code == 404
+    assert client.get(f"{root}/media/emoji/not-hex").status_code == 422
+    assert client.get(f"{root}/media/video/abcdef").status_code == 422
+    suffix = f"visual-assets/{asset['id']}"
+    assert client.delete(f"{root}/lore/{row_id + 1}/{suffix}").status_code == 404
+    assert client.delete(f"{root}/lore/{row_id}/{suffix}").json() == {"deleted": 1}
+    assert client.delete(f"{root}/lore/{row_id}/{suffix}").status_code == 404
 
 
 def test_lore_title_conflict_is_scoped_to_session(api):

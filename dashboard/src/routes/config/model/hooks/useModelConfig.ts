@@ -332,8 +332,8 @@ export function useModelConfig() {
       const emptyTaskList: string[] = []
 
       for (const [key, task] of Object.entries(taskConf)) {
-        // 联网任务引用 web.services，不属于 LLM/嵌入模型的引用检查范围。
-        if (!task || key === 'web_search') continue
+        // 联网与以图搜图任务引用 web.services / web.image_services，不属于模型引用检查范围。
+        if (!task || key === 'web_search' || key === 'image_search') continue
 
         // 检查是否有模型
         if (!task.model_list || task.model_list.length === 0) {
@@ -533,7 +533,7 @@ export function useModelConfig() {
 
       const nextTaskConfig: ModelTaskConfig = {}
       for (const [taskName, task] of Object.entries(sourceTaskConfig)) {
-        if (taskName === 'web_search') {
+        if (taskName === 'web_search' || taskName === 'image_search') {
           nextTaskConfig[taskName] = task
           continue
         }
@@ -774,7 +774,7 @@ export function useModelConfig() {
 
     // 遍历所有任务，过滤掉无效的模型引用
     for (const [key, task] of Object.entries(taskConfig)) {
-      if (key === 'web_search') {
+      if (key === 'web_search' || key === 'image_search') {
         newTaskConfig[key] = task
         continue
       }
@@ -1134,7 +1134,10 @@ export function useModelConfig() {
 
       newTaskConfig = {}
       for (const [key, task] of Object.entries(taskConfig)) {
-        newTaskConfig[key] = key === 'web_search' ? task : { ...task, model_list: updateModelList(task?.model_list || []) }
+        newTaskConfig[key] =
+          key === 'web_search' || key === 'image_search'
+            ? task
+            : { ...task, model_list: updateModelList(task?.model_list || []) }
       }
     }
 
@@ -1514,7 +1517,9 @@ export function useModelConfig() {
   const isModelUsed = useCallback(
     (modelName: string): boolean => {
       if (!taskConfig) return false
-      return Object.entries(taskConfig).some(([name, task]) => name !== 'web_search' && task?.model_list?.includes(modelName))
+      return Object.entries(taskConfig).some(
+        ([name, task]) => name !== 'web_search' && name !== 'image_search' && task?.model_list?.includes(modelName)
+      )
     },
     [taskConfig]
   )

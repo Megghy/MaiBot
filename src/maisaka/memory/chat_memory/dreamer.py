@@ -9,7 +9,8 @@ import time
 
 from src.config.official_configs import ChatMemoryConfig
 
-from .historian import index_embeddings
+from .historian import index_embeddings, index_visual_assets
+from .lexicon import LORE_CONTENT_LIMIT, LORE_ORIGIN_LIMIT, LORE_TAG_FIELDS
 from .prompts import (
     build_dreamer_lore_system_prompt,
     build_dreamer_person_system_prompt,
@@ -32,8 +33,10 @@ _LORE_REVIEW_FIELDS = (
     "title",
     "canonical_key",
     "content",
+    "origin",
     "kind",
     "aliases_json",
+    "keywords_json",
     "visual_cues_json",
     "usage_example",
     "importance",
@@ -85,11 +88,12 @@ def _person_observations(old: RowData, sources: list[RowData]) -> RowData:
 
 
 def _lore_payload(row: RowData) -> RowData:
-    fields = ("id", "title", "content", "kind", "usage_example", "importance", "confidence", "status", "needs_review")
+    fields = (
+        "id", "title", "content", "origin", "kind", "usage_example", "importance", "confidence", "status", "needs_review",
+    )
     return {
         **{field: row[field] for field in fields if field in row},
-        "aliases": json.loads(row["aliases_json"]),
-        "visual_cues": json.loads(row["visual_cues_json"]),
+        **{field: json.loads(row[f"{field}_json"]) for field in LORE_TAG_FIELDS},
     }
 
 
@@ -113,7 +117,7 @@ def _lore_labels(labels: list[str], *, excluding: str = "", limit: int = 8, max_
 def _lore_values(operation: RowData, reference: RowData, merged: list[RowData]) -> RowData:
     title = clean_text(operation.get("title", reference["title"]))[:48]
     canonical_key = normalize_lore_key(title)
-    content = clean_text(operation.get("content"))[:96]
+    content = clean_text(operation.get("content"))[:LORE_CONTENT_LIMIT]
     kind = clean_text(operation.get("kind", reference["kind"])).lower()
     if not canonical_key or not content or kind not in ("slang", "meme", "gag"):
         return {}
@@ -121,7 +125,7 @@ def _lore_values(operation: RowData, reference: RowData, merged: list[RowData]) 
         name: operation[name] if name in operation else [
             label for row in (reference, *merged) for label in json.loads(row[f"{name}_json"])
         ]
-        for name in ("aliases", "visual_cues")
+        for name in LORE_TAG_FIELDS
     }
     confidence = operation.get("confidence", reference["confidence"])
     if not all(isinstance(items, list) for items in labels.values()):
@@ -131,14 +135,17 @@ def _lore_values(operation: RowData, reference: RowData, merged: list[RowData]) 
     old_titles = [row["title"] for row in merged]
     if merged:
         old_titles.append(reference["title"])
+    origin = next((row["origin"] for row in (reference, *merged) if row["origin"]), "")
     return dict(
         title=title,
         canonical_key=canonical_key,
         content=content,
+        origin=clean_text(operation.get("origin", origin))[:LORE_ORIGIN_LIMIT],
         kind=kind,
         aliases_json=_lore_labels(
-            [*old_titles, *labels["aliases"]], excluding=canonical_key, limit=8 + len(old_titles), max_len=48
+            [*old_titles, *labels["aliases"]], excluding=canonical_key, limit=LORE_TAG_FIELDS["aliases"], max_len=48
         ),
+        keywords_json=_lore_labels(labels["keywords"], limit=LORE_TAG_FIELDS["keywords"]),
         visual_cues_json=_lore_labels(labels["visual_cues"]),
         usage_example=clean_text(operation.get("usage_example", reference["usage_example"]))[:120],
         confidence=confidence,
@@ -403,20 +410,20 @@ class Dreamer:
 
     def _add_lore(
         self, db: sqlite3.Connection, session_id: str, operation: RowData, pending: list[RowData], now: str
-    ) -> tuple[str, MemoryKey | None]:
+    ) -> tuple[str, int | None, bool]:
         if not pending or not (values := _lore_values(operation, pending[-1], [])):
-            return "", None
+            return "", None, False
         matches = resolve_lore_rows(db, session_id, values)
         if len(matches) > 1 or (matches and matches[0]["status"] == "forgotten"):
-            return "", None
+            return "", None, False
         if matches:
             old = dict(matches[0])
             observations = _lore_observations([old], pending)
             self.store.update(db, "group_lore", old["id"], dict(**observations, status="active", updated_at=now))
-            return "kept", None
+            return "kept", old["id"], False
         values.update(_lore_observations([], pending), updated_at=now)
         row_id = self.store.insert(db, "group_lore", dict(session_id=session_id, **values))
-        return "added", ("group_lore", row_id)
+        return "added", row_id, True
 
     def _review_lore(
         self,
@@ -428,29 +435,30 @@ class Dreamer:
         merged: list[RowData],
         pending: list[RowData],
         now: str,
-    ) -> tuple[str, MemoryKey | None]:
+    ) -> tuple[str, int | None, bool]:
         row_id = old["id"]
         values = dict(needs_review=0, updated_at=now)
         if action == "ARCHIVE" and old["status"] == "active":
             self.store.update(db, "group_lore", row_id, dict(**values, status="archived"))
-            return "archived", None
+            return "archived", row_id, False
         if action not in ("UPDATE", "KEEP", "MERGE"):
-            return "", None
+            return "", None, False
         if not pending and not any(row["needs_review"] for row in (old, *merged)):
-            return "", None
+            return "", None, False
         if action != "KEEP":
             fields = _lore_values(operation, old, merged)
             if not fields:
-                return "", None
+                return "", None, False
             retained_ids = {row_id, *(row["id"] for row in merged)}
             if any(row["id"] not in retained_ids for row in resolve_lore_rows(db, session_id, fields)):
                 if fields["canonical_key"] != normalize_lore_key(old["title"]):
-                    return "", None
+                    return "", None, False
                 fields["canonical_key"] = old["canonical_key"]
             values.update(fields)
         values.update(_lore_observations([old, *merged], pending))
         if pending or any(row["status"] == "active" for row in merged):
             values["status"] = "active"
+        self.store.merge_visual_assets_in_tx(db, row_id, [row["id"] for row in merged])
         for row in merged:
             key = ("group_lore", row["id"])
             db.execute("DELETE FROM memory_fts WHERE target_type = ? AND target_id = ?", key)
@@ -458,12 +466,11 @@ class Dreamer:
             db.execute("DELETE FROM group_lore WHERE id = ?", (row["id"],))
         self.store.update(db, "group_lore", row_id, values)
         changed = build_canonical_lore_document(old) != build_canonical_lore_document({**old, **values})
-        return {"UPDATE": "updated", "KEEP": "kept", "MERGE": "merged"}[action], (
-            ("group_lore", row_id) if changed else None
-        )
+        return {"UPDATE": "updated", "KEEP": "kept", "MERGE": "merged"}[action], row_id, changed
 
     def _apply_lore_batch(
-        self, db: sqlite3.Connection, session_id: str, batch: DreamBatch, now: str, stats: dict[str, int]
+        self, db: sqlite3.Connection, session_id: str, batch: DreamBatch, now: str, stats: dict[str, int],
+        visual_lore_ids: set[int],
     ) -> list[MemoryKey]:
         candidates = {
             row["id"]: dict(row)
@@ -505,7 +512,7 @@ class Dreamer:
                 statuses.update(dict.fromkeys(available, "pending"))
                 continue
             if action == "ADD":
-                outcome, key = self._add_lore(db, session_id, operation, pending, now)
+                outcome, row_id, reindex = self._add_lore(db, session_id, operation, pending, now)
             elif type(target_id) is int and target_id in existing and (
                 action != "MERGE" or (source_ids and all(sid != target_id and sid in existing for sid in source_ids))
             ):
@@ -515,7 +522,7 @@ class Dreamer:
                     dict(db.execute("SELECT * FROM group_lore WHERE id = ?", (source_id,)).fetchone())
                     for source_id in source_ids
                 ]
-                outcome, key = self._review_lore(
+                outcome, row_id, reindex = self._review_lore(
                     db, session_id, operation, action, old, merged, pending, now
                 )
                 if outcome:
@@ -523,25 +530,36 @@ class Dreamer:
                         del existing[source_id]
             else:
                 continue
-            if outcome:
-                stats[outcome] += 1
-                if outcome != "archived":
-                    statuses.update(dict.fromkeys(available, "promoted"))
-            if key is not None:
-                changed.append(key)
+            if row_id is None:
+                continue
+            stats[outcome] += 1
+            if reindex:
+                changed.append(("group_lore", row_id))
+            if outcome != "archived":
+                statuses.update(dict.fromkeys(available, "promoted"))
+                refs = [ref for row in pending for ref in json.loads(row["media_refs_json"])]
+                if action == "MERGE" or self.store.attach_visual_assets_in_tx(
+                    db, session_id, row_id, refs, "dreamer"
+                ):
+                    visual_lore_ids.add(row_id)
         final = [(statuses.get(cid, "dropped"), cid) for cid in candidates if statuses.get(cid) != "pending"]
         db.executemany("UPDATE lore_candidates SET status = ? WHERE id = ?", final)
         for status, _ in final:
             stats[status] += 1
         return changed
 
-    def _commit(self, session_id: str, batches: list[DreamBatch], stats: dict[str, int]) -> list[tuple[MemoryKey, str]]:
+    def _commit(
+        self, session_id: str, batches: list[DreamBatch], stats: dict[str, int],
+    ) -> tuple[list[tuple[MemoryKey, str]], set[int]]:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        visual_lore_ids: set[int] = set()
         with self.store.transaction() as db:
             keys = []
             for batch in batches:
-                apply = self._apply_lore_batch if batch.target_type == "group_lore" else self._apply_person_batch
-                keys.extend(apply(db, session_id, batch, now, stats))
+                if batch.target_type == "group_lore":
+                    keys.extend(self._apply_lore_batch(db, session_id, batch, now, stats, visual_lore_ids))
+                else:
+                    keys.extend(self._apply_person_batch(db, session_id, batch, now, stats))
             stats["archived"] += self.store.enforce_caps(
                 db, session_id, self.cfg.max_core_per_person, self.cfg.max_banter_per_person, self.cfg.max_group_lore
             )
@@ -559,13 +577,14 @@ class Dreamer:
             """,
                 (session_id, time.time()),
             )
-        return items
+        return items, visual_lore_ids
 
     async def run(self, session_id: str) -> dict[str, int]:
         batches = await self._collect(session_id)
         stats = dict.fromkeys(("added", "updated", "kept", "archived", "merged", "promoted", "dropped"), 0)
-        items = await asyncio.to_thread(self._commit, session_id, batches, stats)
+        items, visual_lore_ids = await asyncio.to_thread(self._commit, session_id, batches, stats)
         missing = await asyncio.to_thread(self.store.missing_embedding_items, session_id)
         to_index = list(dict.fromkeys([*items, *missing]))
         await index_embeddings(self.store, self.cfg, session_id, to_index)
+        await index_visual_assets(self.store, self.cfg, session_id, sorted(visual_lore_ids))
         return stats

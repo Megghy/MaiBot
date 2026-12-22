@@ -6,6 +6,13 @@ import string
 import unicodedata
 
 
+LORE_CONTENT_LIMIT = 180
+LORE_ORIGIN_LIMIT = 48
+LORE_INDEX_TAG_LIMIT = 12
+LORE_VISUAL_ASSET_LIMIT = 3
+LORE_TAG_FIELDS = {"aliases": LORE_INDEX_TAG_LIMIT, "keywords": LORE_INDEX_TAG_LIMIT, "visual_cues": 8}
+
+
 def normalize_lore_key(text: str) -> str:
     return "".join(
         char for char in unicodedata.normalize("NFKC", text).casefold()
@@ -31,8 +38,15 @@ def build_canonical_lore_document(row: Mapping[str, Any]) -> str:
         column = name + "_json"
         return "；".join(json.loads(data[column]) if column in data else data.get(name, []))
 
-    fields = {"term": data["title"], "aliases": tags("aliases"), "definition": data["content"],
-              "visual_cues": tags("visual_cues"), "usage_example": data.get("usage_example", "")}
+    fields = {
+        "term": data["title"],
+        "aliases": tags("aliases"),
+        "definition": data["content"],
+        "visual_cues": tags("visual_cues"),
+        "usage_example": data.get("usage_example", ""),
+        "origin": data.get("origin", ""),
+        "keywords": tags("keywords"),
+    }
     return "\n".join(f"{name}: {value}" for name, value in fields.items() if value)
 
 
@@ -43,14 +57,19 @@ def migrate_lexicon(db: sqlite3.Connection) -> None:
         "visual_cues_json": "TEXT NOT NULL DEFAULT '[]'",
         "usage_example": "TEXT NOT NULL DEFAULT ''",
         "confidence": "REAL NOT NULL DEFAULT 0.5",
+        "origin": "TEXT NOT NULL DEFAULT ''",
+        "keywords_json": "TEXT NOT NULL DEFAULT '[]'",
     }
     lore = {
         **shared,
         "canonical_key": "TEXT NOT NULL DEFAULT ''",
         "needs_review": "INTEGER NOT NULL DEFAULT 0",
         "provenance_json": "TEXT NOT NULL DEFAULT '[]'",
+        "enrichment_status": "TEXT NOT NULL DEFAULT ''",
+        "enriched_at": "TEXT NOT NULL DEFAULT ''",
     }
-    for table, columns in [("group_lore", lore), ("lore_candidates", shared)]:
+    candidates = {**shared, "media_refs_json": "TEXT NOT NULL DEFAULT '[]'"}
+    for table, columns in [("group_lore", lore), ("lore_candidates", candidates)]:
         existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
         missing = columns.keys() - existing
         for name in sorted(missing):
@@ -83,24 +102,26 @@ def resolve_lore_rows(db: sqlite3.Connection, session_id: str, payload: Mapping[
 
 
 def lore_fields(payload: Mapping[str, Any], previous: Mapping[str, Any], *, merge: bool) -> dict[str, Any]:
-    content = payload.get("content", previous.get("content", ""))[:96]
+    content = payload.get("content", previous.get("content", ""))[:LORE_CONTENT_LIMIT]
     if merge and len(previous["content"]) >= len(content):
         content = previous["content"]
     fields = {
         "title": (previous.get("title") or payload["title"])[:48],
         "content": content,
+        "origin": payload.get("origin", previous.get("origin", ""))[:LORE_ORIGIN_LIMIT],
         "kind": payload.get("kind", previous.get("kind", "gag")),
         "usage_example": payload.get("usage_example", previous.get("usage_example", ""))[:120],
         "confidence": payload.get("confidence", previous.get("confidence", 0.5)),
         "importance": payload.get("importance", previous.get("importance", 60)),
     }
     if merge:
+        fields["origin"] = fields["origin"] or previous["origin"]
         fields["usage_example"] = fields["usage_example"] or previous["usage_example"]
         for name in ("importance", "confidence"):
             fields[name] = max(fields[name], previous[name])
-    for name in ("aliases", "visual_cues"):
+    for name, limit in LORE_TAG_FIELDS.items():
         column = name + "_json"
         old = json.loads(previous.get(column, "[]"))
         tags = old + payload.get(name, []) if merge else payload.get(name, old)
-        fields[column] = json.dumps(clean_lore_tags(tags), ensure_ascii=False)
+        fields[column] = json.dumps(clean_lore_tags(tags, limit=limit), ensure_ascii=False)
     return fields

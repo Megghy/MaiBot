@@ -18,7 +18,7 @@ from src.agent.config import AgentConfig
 from src.computer.config import ComputerConfig
 from src.desktop_pet.config import DesktopPetConfig
 from src.files.config import FilesConfig
-from src.web_search.config import WebConfig, resolve_web_search_config
+from src.web_search.config import WebConfig, resolve_image_search_config, resolve_web_search_config
 
 from .config_base import AttributeData, ConfigBase, Field
 from .config_upgrade_hooks import apply_config_upgrade_hooks
@@ -73,7 +73,7 @@ MODEL_CONFIG_PATH: Path = (CONFIG_DIR / "model_config.toml").resolve().absolute(
 LEGACY_ENV_PATH: Path = (PROJECT_ROOT / ".env").resolve().absolute()
 MMC_VERSION: str = read_project_version(PROJECT_ROOT)
 CONFIG_VERSION: str = "8.15.69"
-MODEL_CONFIG_VERSION: str = "1.17.26"
+MODEL_CONFIG_VERSION: str = "1.17.27"
 
 logger = get_logger("config")
 
@@ -197,6 +197,7 @@ class ModelConfig(ConfigBase):
 
     def model_post_init(self, context: Any = None):
         resolve_web_search_config(self.web, self.model_task_config.web_search)
+        resolve_image_search_config(self.web, self.model_task_config.image_search)
         if not self.models:
             raise ValueError(t("config.models_empty"))
         if not self.api_providers:
