@@ -571,6 +571,7 @@ async def execute_reply(
             "Replyer 判定本条无需强行接话，已静默跳过。",
             structured_content={"abstained": True, "send_results": []},
             metadata=reply_metadata,
+            stop_after_execution=True,
         )
 
     if not reply_text:
@@ -814,4 +815,5 @@ async def execute_reply(
             "target_user_name": target_user_name,
         },
         metadata=reply_metadata,
+        stop_after_execution=True,
     )

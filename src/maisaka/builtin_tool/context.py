@@ -67,6 +67,7 @@ class BuiltinToolRuntimeContext:
         structured_content: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         post_history_messages: Optional[Sequence[Any]] = None,
+        stop_after_execution: bool = False,
     ) -> ToolExecutionResult:
         """构造统一工具成功结果。"""
 
@@ -77,6 +78,7 @@ class BuiltinToolRuntimeContext:
             structured_content=structured_content,
             post_history_messages=list(post_history_messages or []),
             metadata=dict(metadata or {}),
+            stop_after_execution=stop_after_execution,
         )
 
     @staticmethod

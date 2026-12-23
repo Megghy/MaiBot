@@ -807,7 +807,7 @@ class MaisakaReasoningEngine:
         if pause_tool_name == STOP_AFTER_EXECUTION_PAUSE_REASON:
             return CycleEnd(
                 "tool_stop_after_execution",
-                "插件工具请求在当前批次执行完成后结束 Planner，并等待新消息。",
+                "工具执行完成后已结束本轮 Planner，等待新消息。",
             )
         if pause_tool_name == "stop":
             return CycleEnd("planner_no_tool_end", "Planner 调用 stop，已结束本轮思考并等待新消息。")

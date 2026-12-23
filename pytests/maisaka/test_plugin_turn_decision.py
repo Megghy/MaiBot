@@ -562,3 +562,63 @@ async def test_planner_handoff_stores_raw_reply_reference(turn):
     }
     assert not await policy.run()
     assert refs == ["顺着吐槽风接话，查实后再回"]
+
+
+@pytest.mark.asyncio
+async def test_reply_tool_stops_planner_after_success_or_abstain(monkeypatch):
+    from src.maisaka.builtin_tool import reply as reply_tool
+    from src.maisaka.builtin_tool.context import BuiltinToolRuntimeContext
+
+    class FakeReplyer:
+        def __init__(self, text: str) -> None:
+            self._text = text
+
+        async def generate_reply_with_context(self, **kwargs):
+            return True, SimpleNamespace(
+                completion=SimpleNamespace(response_text=self._text),
+                metrics=SimpleNamespace(extra={}),
+                monitor_detail={},
+                error_message="",
+            )
+
+    target = SimpleNamespace(
+        message_id="m-1",
+        message_info=SimpleNamespace(
+            user_info=SimpleNamespace(user_id="u-1", user_cardname="群友A", user_nickname="群友A")
+        ),
+    )
+    runtime = SimpleNamespace(
+        session_id="s-1",
+        log_prefix="[test]",
+        chat_stream=SimpleNamespace(platform="qq", is_group_session=True, group_id="g-1", user_id="bot"),
+        _chat_history=[],
+        find_source_message_by_id=lambda msg_id: target if msg_id == "m-1" else None,
+        build_retro_reply_history=AsyncMock(return_value=[]),
+        _build_replyer_chat_history=lambda **kwargs: [],
+        _find_previous_reply_to_target=lambda msg_id: None,
+        _update_stage_status=Mock(),
+        record_planner_reply=Mock(),
+        _reasoning_engine=SimpleNamespace(_refresh_chat_history_visual_placeholders=AsyncMock()),
+    )
+    tool_ctx = BuiltinToolRuntimeContext(engine=SimpleNamespace(), runtime=runtime)
+
+    monkeypatch.setattr(reply_tool, "build_reply_monitor_detail", lambda result: {})
+    monkeypatch.setattr(reply_tool, "_build_monitor_metadata", lambda result, reply_id: {"reply_id": reply_id})
+    monkeypatch.setattr(reply_tool, "_resolve_reply_quote", AsyncMock(return_value=(False, 0.0)))
+    monkeypatch.setattr(reply_tool, "_invoke_before_post_process_hook", AsyncMock(side_effect=lambda ctx, txt, *_: (txt, {"skip_post_process": True})))
+    monkeypatch.setattr(reply_tool, "is_bot_self", lambda platform, uid: False)
+    monkeypatch.setattr(
+        reply_tool.send_service,
+        "_send_to_target_with_message",
+        AsyncMock(return_value=SimpleNamespace(message_id="sent-1")),
+    )
+
+    monkeypatch.setattr(reply_tool.replyer_manager, "get_replyer", lambda **kwargs: FakeReplyer("[PASS]"))
+    abstain_res = await reply_tool.execute_reply(tool_ctx, {"msg_id": "m-1"}, call_id="c-1")
+    assert abstain_res.success is True
+    assert abstain_res.stop_after_execution is True
+
+    monkeypatch.setattr(reply_tool.replyer_manager, "get_replyer", lambda **kwargs: FakeReplyer("拿衣架抽一顿"))
+    sent_res = await reply_tool.execute_reply(tool_ctx, {"msg_id": "m-1"}, call_id="c-2")
+    assert sent_res.success is True
+    assert sent_res.stop_after_execution is True
