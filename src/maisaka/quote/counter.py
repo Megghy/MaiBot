@@ -7,6 +7,12 @@ from datetime import datetime
 from src.chat.message_receive.message import SessionMessage
 
 
+def _elapsed_seconds(current: datetime, reference: datetime) -> float:
+    if (current.tzinfo is None) == (reference.tzinfo is None):
+        return max(0.0, (current - reference).total_seconds())
+    return max(0.0, current.timestamp() - reference.timestamp())
+
+
 @dataclass(frozen=True)
 class ReplyQuoteContext:
     # None 仅表示已确认记录过、但已离开最近 100 条窗口的目标。
@@ -14,6 +20,7 @@ class ReplyQuoteContext:
     previous_sender_id: str
     previous_seconds: float
     previous_burst: int
+    target_seconds: float | None = None
 
 
 class ReplyQuoteCounter:
@@ -27,6 +34,7 @@ class ReplyQuoteCounter:
         self.session_id = session_id
         self._token = object()
         self._positions: OrderedDict[str, int] = OrderedDict()
+        self._timestamps: dict[str, datetime] = {}
         self._sequence = 0
         self._sender_id = ""
         self._previous_time: datetime | None = None
@@ -49,13 +57,16 @@ class ReplyQuoteCounter:
         self._sequence += 1
         message._quote_counter_position = (self._token, self._sequence)
         self._positions[message.message_id] = self._sequence
+        # 出站消息没有 received_at，使用它自身的发送时间。
+        message_time = message.received_at or message.timestamp
+        self._timestamps[message.message_id] = message_time
         if len(self._positions) > 100:
-            self._positions.popitem(last=False)
+            evicted_id, _ = self._positions.popitem(last=False)
+            self._timestamps.pop(evicted_id, None)
         sender_id = message.message_info.user_info.user_id
         self._burst = min(self._burst + 1, 16) if sender_id == self._sender_id else 1
         self._sender_id = sender_id
-        # 出站消息没有 received_at，使用它自身的发送时间。
-        self._previous_time = message.received_at or message.timestamp
+        self._previous_time = message_time
 
     def snapshot(self, target: SessionMessage, *, now: datetime | None = None) -> ReplyQuoteContext | None:
         position = target._quote_counter_position
@@ -72,9 +83,14 @@ class ReplyQuoteCounter:
             raise ValueError("引用计数器尚未记录普通消息")
         current_time = now if now is not None else datetime.now(tz=self._previous_time.tzinfo)
         distance = self._sequence - position[1]
+        target_time = self._timestamps.get(target.message_id) or target.received_at or target.timestamp
+        target_seconds = (
+            _elapsed_seconds(current_time, target_time) if target_time is not None else None
+        )
         return ReplyQuoteContext(
             target_distance=distance if distance < 100 else None,
             previous_sender_id=self._sender_id,
-            previous_seconds=max(0.0, (current_time - self._previous_time).total_seconds()),
+            previous_seconds=_elapsed_seconds(current_time, self._previous_time),
             previous_burst=self._burst,
+            target_seconds=target_seconds,
         )

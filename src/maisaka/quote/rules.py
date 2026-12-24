@@ -10,6 +10,15 @@ if TYPE_CHECKING:
 
 QuoteFrequency = Literal["never", "occasionally", "often"]
 
+# 群聊引用阶梯：紧贴上一条不引用，随间隔条数递增，间隔 >= 6 条或目标距今 >= 15 分钟时强制引用。
+_GROUP_DISTANCE_PROBABILITY: dict[str, tuple[float, ...]] = {
+    "occasionally": (0.0, 0.0, 0.10, 0.25, 0.45, 0.70),
+    "often": (0.0, 0.10, 0.25, 0.45, 0.65, 0.85),
+}
+_GROUP_FORCE_DISTANCE = 6
+_GROUP_TIME_START_SECONDS = 300.0
+_GROUP_TIME_FORCE_SECONDS = 900.0
+
 
 def quote_probability(
     *,
@@ -18,28 +27,33 @@ def quote_probability(
     previous_seconds: float,
     frequency: QuoteFrequency,
     target_distance: int,
+    target_seconds: float | None = None,
 ) -> float:
-    """八类基础概率乘以频率档位和目标距离系数；群聊中间间隔至少 2 条消息时强制引用。"""
+    """群聊按目标距离与目标距今时间差决定引用概率。"""
     if target_distance < 0:
         raise ValueError("引用目标距离不能为负数")
+    if target_seconds is not None and target_seconds < 0:
+        raise ValueError("引用目标时间差不能为负数")
     if frequency == "never":
         return 0.0
     if frequency not in ("occasionally", "often"):
         raise ValueError(f"未知的群聊引用频率：{frequency}")
-    if target_distance >= 2:
+    if target_distance >= _GROUP_FORCE_DISTANCE:
         return 1.0
-    if text_length == 0:
-        if previous_sender_self:
-            probability = 0.005913471588878362 if previous_seconds <= 3 else 0.013812173277286514
-        else:
-            # 前一分钟是否有人发言，等价于上一条发言距今是否不超过60秒。
-            probability = 0.025472825783009516 if previous_seconds <= 60 else 0.0108627046866078
-    elif previous_sender_self:
-        probability = 0.011765162067321502 if previous_seconds <= 3 else 0.07760369512696548
-    else:
-        probability = 0.20934408508581265 if text_length <= 50 else 0.08614950202149084
-    distance_multiplier = 0.5 if target_distance == 0 else 1.0
-    return min(1.0, probability * (2 if frequency == "often" else 1) * distance_multiplier)
+    if target_seconds is not None and target_seconds >= _GROUP_TIME_FORCE_SECONDS:
+        return 1.0
+
+    dist_prob = _GROUP_DISTANCE_PROBABILITY[frequency][target_distance]
+    time_prob = 0.0
+    if target_seconds is not None and target_seconds >= _GROUP_TIME_START_SECONDS:
+        progress = min(
+            1.0,
+            (target_seconds - _GROUP_TIME_START_SECONDS)
+            / (_GROUP_TIME_FORCE_SECONDS - _GROUP_TIME_START_SECONDS),
+        )
+        base = 0.30 if frequency == "occasionally" else 0.50
+        time_prob = base + (1.0 - base) * progress
+    return min(1.0, max(dist_prob, time_prob))
 
 
 def private_quote_probability(
@@ -84,7 +98,7 @@ def decide_quote(
         previous_seconds=context.previous_seconds, target_distance=context.target_distance, frequency=frequency,
     )
     probability = (
-        quote_probability(**common) if is_group
+        quote_probability(target_seconds=context.target_seconds, **common) if is_group
         else private_quote_probability(previous_burst=context.previous_burst, **common)
     )
     return random.random() < probability, probability
