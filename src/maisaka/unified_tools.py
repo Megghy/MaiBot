@@ -15,7 +15,12 @@ from src.core.tooling import (
     ToolInvocation,
     ToolSpec,
 )
-from src.llm_models.payload_content.context_item import ContextItemMeta, FunctionCallOutputItem
+from src.llm_models.payload_content.context_item import (
+    ContextItem,
+    ContextItemMeta,
+    FunctionCallItem,
+    FunctionCallOutputItem,
+)
 from src.llm_models.payload_content.tool_option import ToolCall
 
 if TYPE_CHECKING:
@@ -92,7 +97,12 @@ class UnifiedToolSession:
         self.tool_ctx.runtime.update_deferred_tool_specs(deferred_specs)
         return [spec.to_llm_definition() for spec in visible_specs]
 
-    async def execute_tool_calls(self, tool_calls: Sequence[ToolCall]) -> UnifiedToolBatchResult:
+    async def execute_tool_calls(
+        self,
+        tool_calls: Sequence[ToolCall],
+        *,
+        output_items: Sequence[ContextItem] = (),
+    ) -> UnifiedToolBatchResult:
         calls = list(tool_calls)
         for tool_call in calls:
             if tool_call.func_name == SKIP_REPLY_TOOL_NAME:
@@ -115,13 +125,18 @@ class UnifiedToolSession:
         results = await asyncio.gather(
             *(self._execute_one(tool_call, execution_context) for tool_call in calls)
         )
-        output_items: list[FunctionCallOutputItem] = []
-        monitor_records: list[dict[str, Any]] = []
-        logical_turn_id = (
+        turn_id_by_call_id = {
+            item.tool_call.call_id: item.meta.logical_turn_id
+            for item in output_items
+            if isinstance(item, FunctionCallItem) and item.meta.logical_turn_id
+        }
+        fallback_turn_id = (
             str(getattr(self.tool_ctx.engine, "active_logical_turn_id", "") or "").strip()
             or self.availability_context.stream_id
             or self.availability_context.session_id
         )
+        tool_output_items: list[FunctionCallOutputItem] = []
+        monitor_records: list[dict[str, Any]] = []
         for tool_call, result, duration_ms in results:
             if tool_call.func_name == "tool_search" and result.success:
                 structured = result.structured_content
@@ -129,7 +144,8 @@ class UnifiedToolSession:
                     matched = structured.get("matched_tool_names")
                     if isinstance(matched, (list, tuple, set)):
                         self._discovered_tool_names.update(str(name) for name in matched if str(name).strip())
-            output_items.append(
+            logical_turn_id = turn_id_by_call_id.get(tool_call.call_id) or fallback_turn_id
+            tool_output_items.append(
                 FunctionCallOutputItem(
                     meta=ContextItemMeta.create(logical_turn_id=logical_turn_id),
                     call_id=tool_call.call_id,
@@ -139,7 +155,7 @@ class UnifiedToolSession:
                 )
             )
             monitor_records.append(self._build_monitor_record(tool_call, result, duration_ms))
-        return UnifiedToolBatchResult(output_items=output_items, monitor_records=monitor_records)
+        return UnifiedToolBatchResult(output_items=tool_output_items, monitor_records=monitor_records)
 
     async def _execute_one(
         self,

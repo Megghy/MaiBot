@@ -3,7 +3,18 @@ from types import SimpleNamespace
 import pytest
 
 from src.core.tooling import ToolAvailabilityContext, ToolExecutionResult, ToolSpec
-from src.llm_models.payload_content.context_item import FunctionCallOutputItem
+from src.llm_models.payload_content.context_item import (
+    ContextItemBuilder,
+    ContextItemMeta,
+    ContextToolCall,
+    FunctionCallItem,
+    FunctionCallOutputItem,
+    RoleType,
+)
+from src.llm_models.payload_content.context_protocol import (
+    ContextProtocolMode,
+    validate_context_items,
+)
 from src.llm_models.payload_content.tool_option import ToolCall
 from src.maisaka.unified_tools import (
     SKIP_REPLY_TOOL_NAME,
@@ -64,14 +75,32 @@ async def test_unified_tool_skip_reply_abstains_without_execution():
 
 
 @pytest.mark.asyncio
-async def test_unified_tool_calls_are_concurrent_and_context_items():
+async def test_unified_tool_calls_are_concurrent_and_preserve_logical_turn_id():
     session, registry = make_session([ToolSpec(name="web_search", description="x")])
+    call_items = [
+        FunctionCallItem(
+            meta=ContextItemMeta.create(logical_turn_id="provider-turn-xyz"),
+            tool_call=ContextToolCall.create(call_id="a", func_name="web_search", args={}),
+        ),
+        FunctionCallItem(
+            meta=ContextItemMeta.create(logical_turn_id="provider-turn-xyz"),
+            tool_call=ContextToolCall.create(call_id="b", func_name="web_search", args={}),
+        ),
+    ]
     result = await session.execute_tool_calls(
-        [ToolCall("a", "web_search", {}), ToolCall("b", "web_search", {})]
+        [ToolCall("a", "web_search", {}), ToolCall("b", "web_search", {})],
+        output_items=call_items,
     )
     assert registry.calls == ["web_search", "web_search"]
     assert all(isinstance(item, FunctionCallOutputItem) for item in result.output_items)
     assert [item.call_id for item in result.output_items] == ["a", "b"]
+    assert all(item.meta.logical_turn_id == "provider-turn-xyz" for item in result.output_items)
+    request_items = [
+        ContextItemBuilder().set_role(RoleType.User).add_text_content("hi").build(),
+        *call_items,
+        *result.output_items,
+    ]
+    validate_context_items(request_items, mode=ContextProtocolMode.REQUEST_CONTEXT)
 
 
 @pytest.mark.asyncio

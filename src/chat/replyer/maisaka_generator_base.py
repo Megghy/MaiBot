@@ -1204,7 +1204,10 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                         for attempt in generation_result.generation_attempts
                     )
                     all_generation_attempts.extend(round_attempts)
-                    batch = await unified_tool_session.execute_tool_calls(generation_result.tool_calls)
+                    batch = await unified_tool_session.execute_tool_calls(
+                        generation_result.tool_calls,
+                        output_items=generation_result.output_items,
+                    )
                     unified_tool_records.extend(batch.monitor_records)
                     if batch.abstained:
                         result.success = True
