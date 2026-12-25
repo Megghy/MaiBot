@@ -1,5 +1,5 @@
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import asyncio
 import random
@@ -63,12 +63,16 @@ from src.maisaka.visual.deferred_images import defer_context_image_encoding
 from src.maisaka.visual.mode_utils import resolve_enable_visual_planner
 from src.plugin_runtime.hook_payloads import deserialize_prompt_items, serialize_prompt_items
 
+if TYPE_CHECKING:
+    from src.maisaka.unified_tools import UnifiedToolSession
+
 from .retro_prompt import RetroReplyPromptMixin
 
 logger = get_logger("replyer")
 
 REPLYER_MAX_HOOK_RETRIES = 3
 DUPLICATE_TARGET_REPLY_REMINDER_ARG = "_duplicate_target_reply_reminder"
+MAX_UNIFIED_TOOL_ROUNDS = 3
 
 
 class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
@@ -653,8 +657,8 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         return items
 
-    def _uses_retro_prompt(self) -> bool:
-        return global_config.debug.replyer_retro_prompt
+    def _uses_retro_prompt(self, reply_tool_args: Optional[Dict[str, Any]] = None) -> bool:
+        return global_config.debug.replyer_retro_prompt or bool((reply_tool_args or {}).get("_unified_tool_mode"))
 
     @staticmethod
     def _detect_leaked_thought_reason(response_text: str) -> str:
@@ -683,7 +687,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         think_level: int = 1,
     ) -> List[ContextItem]:
         # 复古模式将人设与注意事项放在首条 system 消息，其余模板作为一条 user 消息发送
-        if self._uses_retro_prompt():
+        if self._uses_retro_prompt(reply_tool_args):
             return self._build_retro_request_messages(
                 chat_history=chat_history,
                 reply_message=reply_message,
@@ -986,6 +990,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         chat_history: Optional[List[LLMContextMessage]] = None,
         reply_tool_args: Optional[Dict[str, Any]] = None,
         image_recognition_refresher: Optional[Callable[[List[LLMContextMessage]], Awaitable[int]]] = None,
+        unified_tool_session: Optional["UnifiedToolSession"] = None,
     ) -> Tuple[bool, ReplyGenerationResult]:
         def finalize(success_value: bool) -> Tuple[bool, ReplyGenerationResult]:
             self._persist_reply_preview(result, stream_id=stream_id, reply_reason=reply_reason)
@@ -1034,6 +1039,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         reasoning_regeneration_requested = False
         retro_period_regeneration_requested = False
         default_task_name = str(getattr(self.express_model, "task_name", "") or "replyer").strip() or "replyer"
+        unified_tool_records: List[Dict[str, Any]] = []
 
         while True:
             try:
@@ -1096,6 +1102,12 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
             prompt_preview = PromptCLIVisualizer.build_prompt_dump_text(request_messages)
 
             active_client_type = ""
+            conversation_items: List[ContextItem] = []
+            unified_tool_round = 0
+            unified_tool_options = (
+                await unified_tool_session.get_tool_definitions() if unified_tool_session is not None else None
+            )
+            base_request_messages: Optional[List[ContextItem]] = None
 
             async def context_factory(
                 _client: object,
@@ -1106,7 +1118,12 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 retry_count_for_attempt: int = retry_count,
                 reply_tool_args_for_attempt: tuple[tuple[str, Any], ...] = tuple(active_reply_tool_args.items()),
             ) -> List[ContextItem]:
-                nonlocal active_client_type, prompt_ms, prompt_preview, request_messages
+                nonlocal active_client_type, prompt_ms, prompt_preview, request_messages, base_request_messages
+                if base_request_messages is not None:
+                    full_request_messages = [*base_request_messages, *conversation_items]
+                    request_messages = full_request_messages
+                    prompt_preview = PromptCLIVisualizer.build_prompt_dump_text(full_request_messages)
+                    return full_request_messages
                 api_provider = getattr(_client, "api_provider", None)
                 active_client_type = str(getattr(api_provider, "client_type", "") or "")
                 prompt_started_at = time.perf_counter()
@@ -1147,6 +1164,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 )
                 prompt_ms = round((time.perf_counter() - prompt_started_at) * 1000, 2)
                 prompt_preview = PromptCLIVisualizer.build_prompt_dump_text(request_messages)
+                base_request_messages = list(request_messages)
                 return request_messages
 
             llm_started_at = time.perf_counter()
@@ -1159,13 +1177,80 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                         session_id=preview_chat_id,
                     )
                 generation_options = self._build_generation_options(active_model_name)
-                generation_result = await active_model.generate_response_with_context(
-                    context_factory=context_factory,
-                    options=generation_options,
-                )
-                aggregate_prompt_tokens += generation_result.prompt_tokens
-                aggregate_completion_tokens += generation_result.completion_tokens
-                aggregate_total_tokens += generation_result.total_tokens
+                if unified_tool_session is not None:
+                    generation_options = replace(
+                        generation_options,
+                        tool_options=unified_tool_options,
+                    )
+                while True:
+                    generation_result = await active_model.generate_response_with_context(
+                        context_factory=context_factory,
+                        options=generation_options,
+                    )
+                    aggregate_prompt_tokens += generation_result.prompt_tokens
+                    aggregate_completion_tokens += generation_result.completion_tokens
+                    aggregate_total_tokens += generation_result.total_tokens
+
+                    if unified_tool_session is None or not generation_result.tool_calls:
+                        break
+
+                    has_skip_reply = any(call.func_name == "skip_reply" for call in generation_result.tool_calls)
+                    if unified_tool_round >= MAX_UNIFIED_TOOL_ROUNDS - 1 and not has_skip_reply:
+                        generation_result.tool_calls = []
+                        break
+
+                    round_attempts = tuple(
+                        replace(attempt, workflow_attempt=retry_count + 1)
+                        for attempt in generation_result.generation_attempts
+                    )
+                    all_generation_attempts.extend(round_attempts)
+                    batch = await unified_tool_session.execute_tool_calls(generation_result.tool_calls)
+                    unified_tool_records.extend(batch.monitor_records)
+                    if batch.abstained:
+                        result.success = True
+                        result.request_message_count = len(request_messages)
+                        result.request_messages = serialize_context_items_snapshot(request_messages)
+                        result.output_items = serialize_context_items_snapshot(
+                            [*conversation_items, *generation_result.output_items]
+                        )
+                        generation_result.generation_attempts = tuple(all_generation_attempts)
+                        result.generation_attempts = self._serialize_generation_attempts(generation_result)
+                        result.completion = LLMCompletionResult(
+                            request_prompt=prompt_preview,
+                            response_text="",
+                            reasoning_text=generation_result.reasoning or "",
+                            model_name=generation_result.model_name or "",
+                            tool_calls=generation_result.tool_calls or [],
+                            prompt_tokens=aggregate_prompt_tokens,
+                            completion_tokens=aggregate_completion_tokens,
+                            total_tokens=aggregate_total_tokens,
+                        )
+                        result.metrics = GenerationMetrics(
+                            prompt_ms=prompt_ms,
+                            llm_ms=round((time.perf_counter() - llm_started_at) * 1000, 2),
+                            overall_ms=round((time.perf_counter() - overall_started_at) * 1000, 2),
+                        )
+                        result.metrics.extra["abstained_by_tool"] = True
+                        result.metrics.extra["unified_tool_calls"] = unified_tool_records
+                        result.metrics.extra["replyer_aggregate_prompt_tokens"] = aggregate_prompt_tokens
+                        result.metrics.extra["replyer_aggregate_completion_tokens"] = aggregate_completion_tokens
+                        result.metrics.extra["replyer_aggregate_total_tokens"] = aggregate_total_tokens
+                        return finalize(True)
+
+                    conversation_items.extend(generation_result.output_items)
+                    conversation_items.extend(batch.output_items)
+                    unified_tool_round += 1
+                    if unified_tool_round >= MAX_UNIFIED_TOOL_ROUNDS - 1:
+                        unified_tool_options = None
+                        conversation_items.append(
+                            ContextItemBuilder()
+                            .set_role(RoleType.User)
+                            .add_text_content("工具结果已返回，请根据上述信息直接输出最终群聊回复，不要再调用工具。")
+                            .build()
+                        )
+                    else:
+                        unified_tool_options = await unified_tool_session.get_tool_definitions()
+                    generation_options = replace(generation_options, tool_options=unified_tool_options)
 
                 if (
                     reasoning_continuation_count == 0
@@ -1202,6 +1287,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                     for attempt in generation_result.generation_attempts
                 )
                 all_generation_attempts.extend(generation_result.generation_attempts)
+
             except Exception as exc:
                 logger.exception("Maisaka 回复器调用失败")
                 result.error_message = str(exc)
@@ -1219,7 +1305,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
             llm_ms = round((time.perf_counter() - llm_started_at) * 1000, 2)
             response_text = (generation_result.response or "").strip()
             hook_original_response = response_text
-            serialized_output_items = serialize_prompt_items(generation_result.output_items)
+            serialized_output_items = serialize_prompt_items([*conversation_items, *generation_result.output_items])
 
             try:
                 after_response_result = await self._get_runtime_manager().invoke_hook(
@@ -1295,7 +1381,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 retry_reason = "；".join(filter(None, (retry_reason, leaked_thought_reason)))
             # 复古回复偶尔会脱离话题询问句号；每次生成流程仅为这两种句式重生成一次。
             if (
-                self._uses_retro_prompt()
+                self._uses_retro_prompt(active_reply_tool_args)
                 and not retro_period_regeneration_requested
                 and any(phrase in response_text for phrase in ("发个句号", "一个句号"))
                 and retry_count < REPLYER_MAX_HOOK_RETRIES
@@ -1378,7 +1464,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         generation_result.generation_attempts = tuple(all_generation_attempts)
         result.success = bool(response_text)
-        result.output_items = serialize_context_items_snapshot(generation_result.output_items)
+        result.output_items = serialize_context_items_snapshot([*conversation_items, *generation_result.output_items])
         result.generation_attempts = self._serialize_generation_attempts(generation_result)
         result.completion = LLMCompletionResult(
             request_prompt=prompt_preview,
@@ -1417,6 +1503,8 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         result.metrics.extra["replyer_aggregate_prompt_tokens"] = aggregate_prompt_tokens
         result.metrics.extra["replyer_aggregate_completion_tokens"] = aggregate_completion_tokens
         result.metrics.extra["replyer_aggregate_total_tokens"] = aggregate_total_tokens
+        if unified_tool_records:
+            result.metrics.extra["unified_tool_calls"] = unified_tool_records
         if retry_reasons:
             result.metrics.extra["replyer_retry_reasons"] = list(retry_reasons)
         if retry_events:

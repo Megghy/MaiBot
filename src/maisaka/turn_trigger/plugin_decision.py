@@ -26,6 +26,7 @@ from src.config.config import global_config
 from src.maisaka.context.history import build_session_message_visible_text
 from src.maisaka.context.message_id_alias import to_display_message_id
 from src.maisaka.context.messages import SessionBackedMessage
+from src.maisaka.focus import focus_mode_manager
 from src.maisaka.monitor.events import emit_turn_decision
 from src.maisaka.visual.chat_history_refresher import (
     _has_pending_image_component,
@@ -51,6 +52,13 @@ PRIVATE_DIRECT_REPLY_REFERENCE = (
 )
 JEV_IMAGE_RECOGNITION_WAIT_TIMEOUT_SECONDS = 6.5
 JEV_IMAGE_RECOGNITION_POLL_INTERVAL_SECONDS = 0.25
+
+
+def _unified_retro_enabled(runtime: MaisakaHeartFlowChatting) -> bool:
+    return bool(global_config.experimental.unified_retro_replyer) and not focus_mode_manager.is_enabled_for_session(
+        runtime.session_id,
+        is_group_chat=runtime.chat_stream.is_group_session,
+    )
 
 
 def _has_pending_emoji_component(components: list[object]) -> bool:
@@ -539,6 +547,10 @@ class PluginTurnDecision:
             return should_stop
         await _record_turn_decision_event(runtime, decision, len(messages), elapsed_ms)
         if decision.action == "planner":
+            if _unified_retro_enabled(runtime):
+                self._waiting_message = None
+                await apply_decision(runtime, decision, messages)
+                return True
             planner_target = None
             if not messages:
                 if decision.message_id:
@@ -603,14 +615,32 @@ async def apply_decision(
     notify_plugin: bool = True,
 ) -> None:
     target = None
-    if decision.action == "reply":
-        target = next((message for message in messages if message.message_id == decision.message_id), None)
+    unified_target_mode = _unified_retro_enabled(runtime)
+    if decision.action == "reply" or (decision.action == "planner" and unified_target_mode):
+        if decision.message_id:
+            target = next((message for message in messages if message.message_id == decision.message_id), None)
         if target is None:
             find_source = getattr(runtime, "find_source_message_by_id", None)
-            if callable(find_source):
+            if callable(find_source) and decision.message_id:
                 target = find_source(decision.message_id)
-        if target is None:
+        if (
+            target is None
+            and unified_target_mode
+            and decision.action == "planner"
+        ):
+            if messages:
+                target = messages[-1]
+            elif runtime.message_cache:
+                target = runtime.message_cache[-1]
+        if target is None and not unified_target_mode:
             raise ValueError("Turn decision reply target is outside the evaluated message batch")
+        if target is None:
+            logger.warning(f"{runtime.log_prefix} 插件判定目标消息不存在: {decision.message_id}")
+            runtime._mark_message_turn_unscheduled()
+            runtime._update_stage_status("空闲", "回复判定：目标消息失效")
+            if notify_plugin:
+                await complete_decision(runtime, decision, sent=False)
+            return
     collected = runtime._collect_pending_messages() if messages else []
     runtime._consume_forced_turn_reason()
     try:
@@ -665,14 +695,14 @@ async def reply_from_decision(
                 reasoning=decision.detail,
                 append=False,
             )
-        await engine._reply_without_tool_call(
-            decision.reply_reference,
-            cycle,
-            state,
-            use_supplement=False,
-            extra_info="\n\n".join(item for item in memory if item.strip()),
-            context_message_ids=decision.context_message_ids,
-        )
+        reply_kwargs = {
+            "use_supplement": False,
+            "extra_info": "\n\n".join(item for item in memory if item.strip()),
+            "context_message_ids": decision.context_message_ids,
+        }
+        if _unified_retro_enabled(runtime):
+            reply_kwargs["unified_tool_mode"] = True
+        await engine._reply_without_tool_call(decision.reply_reference, cycle, state, **reply_kwargs)
         if emoji_mode == "with_text" and state.direct_reply_sent:
             await engine._send_emoji_without_tool_call(
                 cycle,

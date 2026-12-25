@@ -88,6 +88,7 @@ from src.maisaka.monitor.events import (
 from src.maisaka.memory.person_profile import build_person_profile_injection_messages
 from src.maisaka.context.planner_messages import build_planner_user_prefix_from_session_message
 from src.maisaka.visual.mode_utils import resolve_enable_visual_planner, resolve_enable_visual_replyer
+from src.maisaka.focus import focus_mode_manager
 
 if TYPE_CHECKING:
     from .runtime import MaisakaHeartFlowChatting
@@ -455,6 +456,7 @@ class MaisakaReasoningEngine:
         use_supplement: bool,
         extra_info: str = "",
         context_message_ids: Optional[List[str]] = None,
+        unified_tool_mode: bool = False,
     ) -> None:
         """Execute the native reply flow without fabricating a model tool call."""
 
@@ -469,6 +471,8 @@ class MaisakaReasoningEngine:
             arguments["_extra_info_block"] = extra_info.strip()
         if context_message_ids:
             arguments["_context_message_ids"] = list(context_message_ids)
+        if unified_tool_mode:
+            arguments["_unified_tool_mode"] = True
         source_label = "Planner 正文触发" if use_supplement else "插件回复判定"
         self._runtime._update_stage_status("Replyer", source_label)
         tool_ctx = BuiltinToolRuntimeContext(self, self._runtime)
@@ -1072,6 +1076,48 @@ class MaisakaReasoningEngine:
                     self._active_logical_turn_id = turn_start_context.logical_turn_id or uuid.uuid4().hex
                     if force_continue_reason := self._runtime._consume_forced_turn_reason():
                         logger.info(f"{self._runtime.log_prefix} {force_continue_reason}")
+                    unified_mode_enabled = False
+                    if global_config.experimental.unified_retro_replyer:
+                        from src.maisaka.turn_trigger.plugin_decision import has_turn_decision_owner
+
+                        unified_mode_enabled = (
+                            not has_turn_decision_owner(self._runtime)
+                            and not focus_mode_manager.is_enabled_for_session(
+                                self._runtime.session_id,
+                                is_group_chat=self._runtime.chat_stream.is_group_session,
+                            )
+                        )
+                    if unified_mode_enabled:
+                        cycle_detail, round_text = await self._start_cycle_round(0)
+                        state = CycleRuntimeState(reply_target_message=trigger_message)
+                        try:
+                            await self._refresh_visual_placeholders_for_cycle(cycle_detail)
+                            await self._post_process_chat_history_after_cycle(
+                                cycle_detail, consume_references=False,
+                            )
+                            source_messages = cached_messages or [trigger_message]
+                            injected_messages = await self._build_planner_injected_user_messages(
+                                profile_message=trigger_message,
+                                source_messages=source_messages,
+                                deferred_tools_reminder="",
+                                round_text=round_text,
+                            )
+                            await self._reply_without_tool_call(
+                                "",
+                                cycle_detail,
+                                state,
+                                use_supplement=False,
+                                extra_info="\n\n".join(item for item in injected_messages if item.strip()),
+                                unified_tool_mode=True,
+                            )
+                        finally:
+                            state.cycle_end = await self._finalize_cycle(
+                                cycle_detail=cycle_detail,
+                                round_index=0,
+                                state=state,
+                            )
+                            self._runtime._enter_stop_state()
+                        continue
                     round_index = 0
                     while round_index < self._runtime._max_internal_rounds:
                         # 工具执行或整理上下文期间收到的消息，在下一次模型请求前补齐。

@@ -1101,6 +1101,19 @@ class ExperimentalConfig(ConfigBase):
     )
     """仅作用于普通聊天模式：Planner 不调用工具而输出正文时，将正文作为自然语言指导启动一次回复；篇幅、表达偏好和插件相关需求直接写入指导，引用与附件由并行回复补充器编排。关闭时使用原有 reply 工具。切换从下一轮思考生效，Focus 不受影响。"""
 
+    unified_retro_replyer: bool = Field(
+        default=False,
+        json_schema_extra={
+            "label": {
+                "zh_CN": "统一 Retro Replyer",
+                "en_US": "Unified Retro Replyer",
+                "ja_JP": "統合 Retro Replyer",
+            },
+            "x-widget": "switch",
+            "description": "使用单个模型直接查工具并生成最终回复。",
+        },
+    )
+
     group_attention_drift: GroupAttentionDriftConfig = Field(
         default_factory=GroupAttentionDriftConfig,
         json_schema_extra={

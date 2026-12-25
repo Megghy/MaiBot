@@ -16,6 +16,7 @@ from src.common.data_models.reply_generation_data_models import ReplyGenerationR
 from src.common.logger import get_logger
 from src.config import config as config_module
 from src.core.tooling import ToolAvailabilityContext, ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
+from src.maisaka.focus import focus_mode_manager
 from src.maisaka.quote import decide_quote
 from src.maisaka.context.message_adapter import build_visible_text_from_sequence, parse_speaker_content
 from src.maisaka.context.message_id_alias import to_display_message_id
@@ -187,6 +188,13 @@ def _build_monitor_metadata(reply_result: ReplyGenerationResult, reply_id: str =
     monitor_detail = reply_result.monitor_detail
     metadata: Dict[str, object] = {"reply_id": reply_id} if reply_id else {}
     supplement_detail = reply_result.metrics.extra.get("reply_supplement")
+    unified_tool_calls = reply_result.metrics.extra.get("unified_tool_calls")
+    if unified_tool_calls:
+        monitor_detail = dict(monitor_detail or {})
+        monitor_detail["extra_sections"] = [
+            *(monitor_detail.get("extra_sections") or []),
+            {"title": "统一回复工具调用", "content": json.dumps(unified_tool_calls, ensure_ascii=False, indent=2)},
+        ]
     if isinstance(supplement_detail, dict):
         metadata["reply_supplement"] = supplement_detail
         monitor_detail = dict(monitor_detail)
@@ -398,6 +406,14 @@ async def execute_reply(
     """
 
     invocation_arguments = deepcopy(arguments)
+    unified_mode = (
+        bool(invocation_arguments.get("_unified_tool_mode"))
+        and supplement_runner is None
+        and not focus_mode_manager.is_enabled_for_session(
+            tool_ctx.runtime.session_id,
+            is_group_chat=tool_ctx.runtime.chat_stream.is_group_session,
+        )
+    )
     invocation_arguments.pop("reply_style", None)
     if type(invocation_arguments.get("attach_emoji")) is int and invocation_arguments["attach_emoji"] == 0:
         invocation_arguments.pop("attach_emoji")
@@ -420,6 +436,8 @@ async def execute_reply(
         for key, value in invocation_arguments.items()
         if key not in _REPLY_TOOL_INTERNAL_ARGUMENTS
     }
+    if unified_mode:
+        reply_tool_args["_unified_tool_mode"] = True
     engine = getattr(tool_ctx, "engine", None)
     reply_tool_args = _merge_planner_turn_context(
         reply_tool_args,
@@ -501,7 +519,7 @@ async def execute_reply(
         else None
     )
     replyer_chat_history = list(tool_ctx.runtime._chat_history)
-    if config_module.global_config.debug.replyer_retro_prompt:
+    if unified_mode or config_module.global_config.debug.replyer_retro_prompt:
         replyer_chat_history = await tool_ctx.runtime.build_retro_reply_history(
             allowed_message_ids=allowed_message_ids,
         )
@@ -518,20 +536,28 @@ async def execute_reply(
     supplement: Optional["ReplySupplement"] = None
     try:
         tool_ctx.runtime._update_stage_status("Replyer", "生成可见回复及富文本编排" if supplement_runner else "生成可见回复")
-        generation = replyer.generate_reply_with_context(
-            reply_reason="",
-            stream_id=tool_ctx.runtime.session_id,
-            reply_message=target_message if supplement_runner is None else None,
-            chat_history=replyer_chat_history,
-            image_recognition_refresher=lambda history: (
+        unified_session = None
+        if unified_mode:
+            from src.maisaka.unified_tools import UnifiedToolSession
+
+            unified_session = UnifiedToolSession(tool_ctx, tool_ctx.engine._build_tool_availability_context())
+        generation_kwargs = {
+            "reply_reason": "",
+            "stream_id": tool_ctx.runtime.session_id,
+            "reply_message": target_message if supplement_runner is None else None,
+            "chat_history": replyer_chat_history,
+            "image_recognition_refresher": lambda history: (
                 tool_ctx.runtime._reasoning_engine._refresh_chat_history_visual_placeholders(
                     chat_history=history,
                     wait_for_text_model=True,
                 )
             ),
-            reply_tool_args=reply_tool_args,
-            log_reply=False,
-        )
+            "reply_tool_args": reply_tool_args,
+            "log_reply": False,
+        }
+        if unified_mode:
+            generation_kwargs["unified_tool_session"] = unified_session
+        generation = replyer.generate_reply_with_context(**generation_kwargs)
         if supplement_runner is None:
             success, reply_result = await generation
         else:
@@ -558,7 +584,7 @@ async def execute_reply(
 
     reply_text = reply_result.completion.response_text.strip() if success else ""
 
-    if reply_text.upper() in {"[PASS]", "PASS"}:
+    if bool(reply_result.metrics.extra.get("abstained_by_tool")) or reply_text.upper() in {"[PASS]", "PASS"}:
         reply_result.monitor_detail = build_reply_monitor_detail(reply_result)
         reply_metadata = _build_monitor_metadata(reply_result, extension_execution.reply_id)
         reply_metadata["abstained"] = True

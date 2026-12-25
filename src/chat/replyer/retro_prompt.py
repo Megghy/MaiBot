@@ -26,6 +26,7 @@ from src.chat.message_receive.message import SessionMessage
 from src.chat.utils.utils import get_chat_type_and_target_info, is_bot_self
 from src.common.data_models.message_component_data_model import (
     EmojiComponent,
+    ForwardNodeComponent,
     ImageComponent,
     MessageSequence,
     ReplyComponent,
@@ -41,6 +42,7 @@ from src.llm_models.payload_content.context_item import (
     UserMessageItem,
 )
 from src.maisaka.context.history import build_session_message_visible_text
+from src.maisaka.context.message_id_alias import to_display_message_id
 from src.maisaka.context.message_adapter import (
     build_visible_text_from_sequence,
     format_speaker_content,
@@ -150,6 +152,7 @@ class RetroReplyPromptMixin:
             think_level=think_level,
             reply_tool_args=reply_tool_args,
         )
+        unified_tool_mode = bool((reply_tool_args or {}).get("_unified_tool_mode"))
         # 复古回复器对齐训练分布：system 消息仅保留人设（训练数据 persona-only，
         # 无 gca 注意事项块与 attention_drift 块——线上注入属训练外成分，会把回复带向啰嗦/书面）。
         system_prompt = "\n\n".join(
@@ -159,6 +162,13 @@ class RetroReplyPromptMixin:
             )
             if block.strip()
         )
+        if unified_tool_mode:
+            system_prompt = (
+                f"{system_prompt}\n\n行动与工具纪律：\n"
+                "- 需要发言且无需外部背景（日常闲聊、吐槽、玩梗、反串）：不要调工具，直接输出回复正文。\n"
+                "- 决定不说话（复读刷屏、群友互聊接别人话头、没顺嘴可接）：调用 skip_reply，不要输出正文。\n"
+                "- 需要查证事实时（新模型/版本、游戏争议、网页链接、认不出出处的梗图、翻历史原文、查记忆）：先调对应工具；同一次回复尽量在 1 轮内并行查完，拿到结果或查无此物后立刻用群友口吻直接输出回复，绝不反复换词重搜，也不复述检索过程。"
+            )
         template_context = self._build_retro_template_context(
             chat_history=chat_history,
             reply_message=reply_message,
@@ -167,6 +177,7 @@ class RetroReplyPromptMixin:
             reply_requirements=reply_requirements,
             extra_info_block=str((reply_tool_args or {}).get("_extra_info_block") or ""),
             tool_facts_block=str((reply_tool_args or {}).get("_tool_facts_block") or ""),
+            unified_tool_mode=unified_tool_mode,
         )
         reference_text = template_context["extra_info_block"].strip()
         template_context["extra_info_block"] = ""
@@ -185,7 +196,9 @@ class RetroReplyPromptMixin:
             pending_text = prefix.lstrip()
             history_started = False
             has_dialogue_parts = False
-            for message_index, history_line in self._iter_retro_dialogue_lines(chat_history):
+            for message_index, history_line in self._iter_retro_dialogue_lines(
+                chat_history, unified_tool_mode=unified_tool_mode
+            ):
                 pending_text += ("\n" if history_started else "") + history_line
                 history_started = True
                 image_parts = visual_parts.get(message_index, [])
@@ -210,6 +223,11 @@ class RetroReplyPromptMixin:
             )
         items.append(dialogue_builder.build())
         instruction_text = suffix.strip()
+        if unified_tool_mode:
+            instruction_text = instruction_text.replace(
+                "若决定放弃回复则只输出 [PASS]；否则只输出发言内容就好。",
+                "只输出发言内容即可。",
+            )
         if instruction_text:
             items.append(
                 ContextItemBuilder().set_role(RoleType.User).add_text_content(instruction_text).build()
@@ -372,6 +390,7 @@ class RetroReplyPromptMixin:
         reply_requirements: str,
         extra_info_block: str = "",
         tool_facts_block: str = "",
+        unified_tool_mode: bool = False,
     ) -> Dict[str, str]:
         """按旧版的块顺序准备模板占位符内容。"""
 
@@ -390,7 +409,9 @@ class RetroReplyPromptMixin:
             "extra_info_block": "\n\n".join(
                 part for part in (self._build_retro_extra_info_block(merged_extra), tool_facts_block.strip()) if part
             ),
-            "dialogue_prompt": self._build_retro_dialogue_block(chat_history),
+            "dialogue_prompt": self._build_retro_dialogue_block(
+                chat_history, unified_tool_mode=unified_tool_mode
+            ),
             "time_block": f"当前时间：{format_prompt_datetime()}",
             "reply_target_block": self._build_retro_reply_target_block(reply_message, chat_history),
             "planner_reasoning": combined_reference,
@@ -474,6 +495,8 @@ class RetroReplyPromptMixin:
     def _iter_retro_dialogue_lines(
         self,
         chat_history: List[LLMContextMessage],
+        *,
+        unified_tool_mode: bool = False,
     ) -> List[Tuple[int, str]]:
         """遍历并渲染带时间断档与早晚期分界提示的复古对话行。"""
 
@@ -496,7 +519,12 @@ class RetroReplyPromptMixin:
         for message_index, message in enumerate(chat_history):
             if not isinstance(message, ContentContextMessage):
                 continue
-            history_line = self._render_retro_history_line(message, history_by_id)
+            if unified_tool_mode:
+                history_line = self._render_retro_history_line(
+                    message, history_by_id, unified_tool_mode=True
+                )
+            else:
+                history_line = self._render_retro_history_line(message, history_by_id)
             if not history_line:
                 continue
 
@@ -523,15 +551,26 @@ class RetroReplyPromptMixin:
 
         return results
 
-    def _build_retro_dialogue_block(self, chat_history: List[LLMContextMessage]) -> str:
+    def _build_retro_dialogue_block(
+        self,
+        chat_history: List[LLMContextMessage],
+        *,
+        unified_tool_mode: bool = False,
+    ) -> str:
         """把聊天历史渲染成旧版那样的可读文本块。"""
 
-        return "\n".join(line for _, line in self._iter_retro_dialogue_lines(chat_history))
+        if unified_tool_mode:
+            lines = self._iter_retro_dialogue_lines(chat_history, unified_tool_mode=True)
+        else:
+            lines = self._iter_retro_dialogue_lines(chat_history)
+        return "\n".join(line for _, line in lines)
 
     def _render_retro_history_line(
         self,
         message: LLMContextMessage,
         history_by_id: Optional[Dict[str, ContentContextMessage]] = None,
+        *,
+        unified_tool_mode: bool = False,
     ) -> str:
         """渲染历史正文与引用关系，引用图片优先使用上下文中的最新描述。"""
 
@@ -558,6 +597,15 @@ class RetroReplyPromptMixin:
             diff_minutes = int(max(0.0, latest_ts - msg_ts) // 60)
             rel_label = f"{diff_minutes}分钟前" if diff_minutes >= 2 else "刚刚"
             timestamp = f"{timestamp} ({rel_label})"
+        if (
+            unified_tool_mode
+            and message.message_id
+            and any(
+                isinstance(component, (ImageComponent, EmojiComponent, ForwardNodeComponent))
+                for component in sequence.components
+            )
+        ):
+            timestamp = f"{timestamp}][msg_id={to_display_message_id(message.message_id)}"
         reference_text = " ".join(references)
         if references:
             prefix = f"[{timestamp}] {speaker or ''}{reference_text} 说："
