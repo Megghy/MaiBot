@@ -102,6 +102,14 @@ async def test_unified_tool_calls_are_concurrent_and_preserve_logical_turn_id():
     ]
     validate_context_items(request_items, mode=ContextProtocolMode.REQUEST_CONTEXT)
 
+    from src.llm_models.model_client.gemini_client import _convert_messages
+
+    gemini_contents, _ = _convert_messages(request_items)
+    assert [content.role for content in gemini_contents] == ["user", "model", "user"]
+    assert len(gemini_contents[1].parts) == 2
+    assert len(gemini_contents[2].parts) == 2
+    assert all(part.function_response is not None for part in gemini_contents[2].parts)
+
 
 @pytest.mark.asyncio
 async def test_tool_search_expands_only_this_session():
