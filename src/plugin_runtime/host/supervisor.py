@@ -44,7 +44,6 @@ from src.plugin_runtime.compat_policy import (
     build_force_plugin_compatibility_env,
     is_force_plugin_compatibility_enabled,
 )
-from src.plugin_runtime.desktop_pet_buttons import DesktopPetButtonSnapshot
 from src.plugin_runtime.local_sdk import build_pythonpath_with_local_sdk
 from src.plugin_runtime.protocol.envelope import (
     BootstrapPluginPayload,
@@ -54,7 +53,6 @@ from src.plugin_runtime.protocol.envelope import (
     HealthPayload,
     InspectPluginConfigPayload,
     InspectPluginConfigResultPayload,
-    LLMProviderInvokePayload,
     MessageGatewayStateUpdatePayload,
     MessageGatewayStateUpdateResultPayload,
     ReceiveExternalMessageResultPayload,
@@ -708,39 +706,6 @@ class PluginRunnerSupervisor:
             timeout_ms=timeout_ms,
         )
 
-    async def invoke_llm_provider(
-        self,
-        plugin_id: str,
-        client_type: str,
-        operation: str,
-        request: Optional[Dict[str, Any]] = None,
-        timeout_ms: int = 30000,
-    ) -> Envelope:
-        """调用插件声明的 LLM Provider。
-
-        Args:
-            plugin_id: 目标插件 ID。
-            client_type: 目标客户端类型。
-            operation: 请求操作类型。
-            request: 已序列化的 LLM 请求。
-            timeout_ms: RPC 超时时间，单位毫秒。
-
-        Returns:
-            Envelope: Runner 返回的响应信封。
-        """
-        self._ensure_accepting_runner_rpc()
-        payload = LLMProviderInvokePayload(
-            client_type=client_type,
-            operation=operation,
-            request=request or {},
-        )
-        return await self._rpc_server.send_request(
-            "plugin.invoke_llm_provider",
-            plugin_id=plugin_id,
-            payload=payload.model_dump(),
-            timeout_ms=timeout_ms,
-        )
-
     async def invoke_api(
         self,
         plugin_id: str,
@@ -989,34 +954,6 @@ class PluginRunnerSupervisor:
             raise ValueError(str(response.error.get("message", "配置页运行时请求失败")))
         return response.payload
 
-    def get_desktop_pet_button_plugins(self) -> Dict[str, Any]:
-        """直接使用注册表生命周期；插件卸载或 Runner 退出后贡献立即消失。"""
-        return {
-            plugin_id: {"name": registration.display_name, "buttons": [button.model_dump() for button in registration.desktop_pet_buttons]}
-            for plugin_id, registration in self._registered_plugins.items()
-            if registration.desktop_pet_buttons and not registration.config_error
-        }
-
-    async def desktop_pet_buttons(self, plugin_id: str, button_id: Optional[str] = None) -> Dict[str, Any]:
-        self._ensure_accepting_runner_rpc()
-        registration = self._registered_plugins.get(plugin_id)
-        if registration is None or not registration.desktop_pet_buttons:
-            raise ValueError("插件未注册桌宠按钮")
-        if button_id is not None and button_id not in {button.id for button in registration.desktop_pet_buttons}:
-            raise ValueError("未声明的桌宠按钮")
-        response = await self._rpc_server.send_request(
-            "plugin.desktop_pet_buttons", plugin_id=plugin_id,
-            payload={"button_id": button_id}, timeout_ms=10000 if button_id else 4000,
-        )
-        if response.error:
-            raise ValueError(str(response.error.get("message", "桌宠按钮请求失败")))
-        if self._registered_plugins.get(plugin_id) is not registration:
-            raise ValueError("插件已发生卸载或重载，请重试")
-        snapshot = DesktopPetButtonSnapshot.model_validate(response.payload)
-        if snapshot.buttons != registration.desktop_pet_buttons:
-            raise ValueError("桌宠按钮声明发生变化，请重载插件")
-        return snapshot.model_dump()
-
     async def inspect_plugin_config(
         self,
         plugin_id: str,
@@ -1222,25 +1159,6 @@ class PluginRunnerSupervisor:
                             ErrorCode.E_BAD_PAYLOAD.value,
                             f"WebUI 页面 {page.id} 引用了未注册的静态 API: {binding.api}@{binding.version}",
                         )
-        should_sync_llm_providers = bool(payload.llm_providers) or payload.plugin_id in self._registered_plugins
-        if should_sync_llm_providers:
-            from src.llm_models.model_client.base_client import client_registry
-
-            try:
-                client_registry.validate_plugin_provider_replacement(
-                    payload.plugin_id,
-                    [provider.client_type for provider in payload.llm_providers],
-                )
-            except Exception as exc:
-                self._logger.error(f"插件 {payload.plugin_id} LLM Provider 注册校验失败: {exc}")
-                return envelope.make_error_response(
-                    ErrorCode.E_BAD_PAYLOAD.value,
-                    str(exc),
-                    details={
-                        "plugin_id": payload.plugin_id,
-                        "llm_provider_count": len(payload.llm_providers),
-                    },
-                )
 
         try:
             registered_count = self._component_registry.register_plugin_components(
@@ -1261,28 +1179,6 @@ class PluginRunnerSupervisor:
         self._api_registry.remove_apis_by_plugin(payload.plugin_id)
         registered_api_count = self._api_registry.register_plugin_apis(payload.plugin_id, api_components)
         await self._unregister_all_message_gateway_drivers_for_plugin(payload.plugin_id)
-        if should_sync_llm_providers:
-            from src.llm_models.model_client.base_client import ClientProviderRegistration, client_registry
-            from src.llm_models.model_client.plugin_client import PluginLLMClient
-
-            client_registry.replace_plugin_providers(
-                payload.plugin_id,
-                [
-                    ClientProviderRegistration(
-                        client_type=provider.client_type,
-                        factory=lambda api_provider, provider_client_type=provider.client_type: PluginLLMClient(
-                            api_provider=api_provider,
-                            supervisor=self,
-                            plugin_id=payload.plugin_id,
-                            client_type=provider_client_type,
-                        ),
-                        owner_plugin_id=payload.plugin_id,
-                        version=provider.version,
-                        description=provider.description or provider.name,
-                    )
-                    for provider in payload.llm_providers
-                ],
-            )
         self._registered_plugins[payload.plugin_id] = payload
         self._message_gateway_states[payload.plugin_id] = {}
         self._notify_status_changed()
@@ -1296,7 +1192,6 @@ class PluginRunnerSupervisor:
                 "message_gateways": len(
                     self._component_registry.get_message_gateways(plugin_id=payload.plugin_id, enabled_only=False)
                 ),
-                "llm_providers": len(payload.llm_providers),
             }
         )
 
@@ -1316,12 +1211,6 @@ class PluginRunnerSupervisor:
 
         removed_components = self._component_registry.remove_components_by_plugin(payload.plugin_id)
         removed_apis = self._api_registry.remove_apis_by_plugin(payload.plugin_id)
-        registration = self._registered_plugins.get(payload.plugin_id)
-        removed_llm_providers = 0
-        if registration is not None and registration.llm_providers:
-            from src.llm_models.model_client.base_client import client_registry
-
-            removed_llm_providers = client_registry.unregister_plugin_providers(payload.plugin_id)
         self._authorization.revoke_permission_token(payload.plugin_id)
         removed_registration = self._registered_plugins.pop(payload.plugin_id, None) is not None
         self._usage_loaded_plugin_ids.discard(payload.plugin_id)
@@ -1336,7 +1225,6 @@ class PluginRunnerSupervisor:
                 "reason": payload.reason,
                 "removed_components": removed_components,
                 "removed_apis": removed_apis,
-                "removed_llm_providers": removed_llm_providers,
                 "removed_registration": removed_registration,
             }
         )
@@ -2324,12 +2212,6 @@ class PluginRunnerSupervisor:
 
     def _clear_runner_state(self) -> None:
         """清理单轮 Runner 注册状态，保留尚未完成的插件恢复目标。"""
-        if any(registration.llm_providers for registration in self._registered_plugins.values()):
-            from src.llm_models.model_client.base_client import client_registry
-
-            for plugin_id, registration in list(self._registered_plugins.items()):
-                if registration.llm_providers:
-                    client_registry.unregister_plugin_providers(plugin_id)
         self._authorization.clear()
         self._api_registry.clear()
         self._component_registry.clear()

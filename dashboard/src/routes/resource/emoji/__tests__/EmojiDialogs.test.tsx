@@ -177,7 +177,7 @@ describe('EmojiEditDialog', () => {
     expect(onSuccess).toHaveBeenCalledTimes(1)
   })
 
-  it('现状特征化：全角逗号不被视为分隔符，整串作为单个标签保留', async () => {
+  it('全角逗号与顿号均规范化为半角逗号分隔', async () => {
     hoisted.updateEmojiMock.mockResolvedValue({ success: true, message: 'ok' })
     render(
       <EmojiEditDialog
@@ -188,13 +188,37 @@ describe('EmojiEditDialog', () => {
       />
     )
     fireEvent.change(screen.getByPlaceholderText('输入情绪描述...'), {
-      target: { value: '开心，高兴' },
+      target: { value: '开心，高兴、得意' },
     })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() =>
       expect(hoisted.updateEmojiMock).toHaveBeenCalledWith(9, {
-        emotion: '开心，高兴',
+        emotion: '开心,高兴,得意',
         is_registered: false,
+        is_banned: false,
+      })
+    )
+  })
+
+  it('修改描述时一并提交 description 字段', async () => {
+    hoisted.updateEmojiMock.mockResolvedValue({ success: true, message: 'ok' })
+    render(
+      <EmojiEditDialog
+        emoji={makeEmoji({ id: 10, description: '旧描述', emotion: '开心', status: 'adopted' })}
+        open
+        onOpenChange={vi.fn()}
+        onSuccess={vi.fn()}
+      />
+    )
+    fireEvent.change(screen.getByPlaceholderText('输入画面或语义描述...'), {
+      target: { value: '新描述' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(hoisted.updateEmojiMock).toHaveBeenCalledWith(10, {
+        description: '新描述',
+        emotion: '开心',
+        is_registered: true,
         is_banned: false,
       })
     )

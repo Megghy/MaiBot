@@ -5,7 +5,7 @@ from src.files.capability import file_capability
 from src.plugin_runtime.host.capability_service import CapabilityImpl
 from src.plugin_runtime.upload_store import claim_upload
 
-from . import desktop_pet, internal_chat, market, personality, web
+from . import internal_chat, web
 
 if TYPE_CHECKING:
     from src.plugin_runtime.host.supervisor import PluginSupervisor
@@ -20,12 +20,6 @@ def register_capability_impls(manager: "PluginRuntimeManager", supervisor: "Plug
     cap_service.register_capability("webui.claim_upload", claim_upload)
     cap_service.register_capability("internal_chat.identity", internal_chat.identity)
     cap_service.register_capability("internal_chat.send", internal_chat.send)
-    for action in ("list", "get_current", "switch"):
-        cap_service.register_capability(f"personality.{action}", personality.handle)
-    for action in ("status", "show", "hide", "say", "set_thinking", "refresh_buttons"):
-        cap_service.register_capability(f"desktop_pet.{action}", desktop_pet.control)
-    for action in desktop_pet.ANIMATION_ACTIONS:
-        cap_service.register_capability(f"desktop_pet.{action}", desktop_pet.animation)
     for name in ("files.list", "files.read_text", "files.download", "files.upload", "files.send"):
         cap_service.register_capability(name, file_capability)
 
@@ -80,11 +74,6 @@ def register_capability_impls(manager: "PluginRuntimeManager", supervisor: "Plug
     _register("maisaka.context.append", manager._cap_maisaka_context_append)
     _register("maisaka.context.resolve_image", manager._cap_maisaka_context_resolve_image)
     _register("maisaka.proactive.trigger", manager._cap_maisaka_proactive_trigger)
-    _register("maisaka.reply.generate", manager._cap_maisaka_reply_generate)
-
-    _register("person.get_id", manager._cap_person_get_id)
-    _register("person.get_value", manager._cap_person_get_value)
-    _register("person.get_id_by_name", manager._cap_person_get_id_by_name)
 
     _register("emoji.get_by_description", manager._cap_emoji_get_by_description)
     _register("emoji.get_random", manager._cap_emoji_get_random)
@@ -119,9 +108,6 @@ def register_capability_impls(manager: "PluginRuntimeManager", supervisor: "Plug
     _register("component.reload_plugin", manager._cap_component_reload_plugin)
 
     _register("knowledge.search", manager._cap_knowledge_search)
-    _register("market.search", market.search)
-    _register("market.get_detail", market.get_detail)
-    _register("market.get_readme", market.get_readme)
     _register("web.search", web.call)
     _register("web.fetch", web.call)
     _register("statistics.local.models", manager._cap_statistics_local_models)
@@ -131,5 +117,4 @@ def register_capability_impls(manager: "PluginRuntimeManager", supervisor: "Plug
     _register("statistics.local.message_trend", manager._cap_statistics_local_message_trend)
     _register("statistics.local.tool_trend", manager._cap_statistics_local_tool_trend)
     _register("statistics.local.online_time_trend", manager._cap_statistics_local_online_time_trend)
-    _register("render.html2png", manager._cap_render_html2png)
     logger.debug("已注册全部主程序能力实现")

@@ -48,7 +48,6 @@ import { EmojiReview } from './emoji-review'
 import { ChatReview, ThinkingReview } from './conversation-review'
 import { ReviewCanvas } from './review-canvas'
 import { PluginPagesReview } from './plugin-pages-review'
-import { SetupReview } from './setup-review'
 import { OrderControls } from '@/components/ui/order-controls'
 
 // 独立的 Vite 开发入口，不加入生产路由，也不读写用户的主题偏好或业务数据。
@@ -70,7 +69,6 @@ const pagePreviews = {
   chat: ChatReview,
   thinking: ThinkingReview,
   'plugin-pages': PluginPagesReview,
-  setup: SetupReview,
 }
 const activePreviewPage = previewPage && Object.hasOwn(pagePreviews, previewPage)
   ? previewPage as keyof typeof pagePreviews

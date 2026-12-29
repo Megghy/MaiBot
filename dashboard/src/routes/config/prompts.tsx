@@ -8,6 +8,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react'
 
 import { CodeEditor } from '@/components/CodeEditor'
@@ -628,12 +629,28 @@ export function PromptManagementPage() {
     }
   }
 
+  const handleSaveRef = useRef(handleSave)
+  handleSaveRef.current = handleSave
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (hasUnsavedChanges && !saving && !loadingFile && filename) {
+          void handleSaveRef.current()
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [filename, hasUnsavedChanges, loadingFile, saving])
+
   const mobileEditorOpen = isMobileViewport && mobileEditing && Boolean(filename)
   // 编辑页的大标题换成文件名
   useMobileTitleOverride(mobileEditorOpen ? filename.replace(/\.prompt$/, '') : null)
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-3 sm:gap-4 sm:p-6">
+    <div className="flex h-full min-h-0 flex-col gap-2.5 p-2.5 sm:gap-3 sm:p-4">
       {/* 手机页头右上角：编辑页返回文件列表 */}
       {mobileEditorOpen && (
         <MobileHeaderActions>
@@ -670,7 +687,7 @@ export function PromptManagementPage() {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center justify-between gap-2">
           {/* 手机页头已经显示标题 */}
-          <h1 className="text-xl font-bold max-lg:hidden sm:text-2xl md:text-3xl">Prompt管理</h1>
+          <h1 className="text-lg font-semibold max-lg:hidden sm:text-xl">Prompt管理</h1>
         </div>
         <div className="flex min-w-0 items-center gap-1.5 sm:flex-wrap sm:gap-2">
           <Select value={language} onValueChange={handleLanguageChange} disabled={loadingCatalog}>
@@ -735,7 +752,7 @@ export function PromptManagementPage() {
         </div>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3 max-lg:grid-rows-1 lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-1 lg:gap-4">
+      <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-2.5 max-lg:grid-rows-1 lg:grid-cols-[16.5rem_minmax(0,1fr)] lg:grid-rows-1 lg:gap-3">
         {/* 手机上文件列表与编辑器分成两级页面 */}
         <Card
           className={cn(
@@ -743,19 +760,31 @@ export function PromptManagementPage() {
             isMobileViewport && mobileEditing && 'hidden'
           )}
         >
-          <CardHeader className="shrink-0 p-3 pb-2 sm:p-6 sm:pb-3">
+          <CardHeader className="shrink-0 p-2.5 pb-2">
             <div className="flex items-center gap-2">
-              <div className="text-foreground flex h-10 shrink-0 items-center px-1 text-4xl leading-none font-bold sm:h-9">
+              <div className="text-foreground flex h-8 shrink-0 items-center px-1 text-2xl leading-none font-bold tabular-nums">
                 {filteredFiles.length}
               </div>
               <div className="relative min-w-0 flex-1">
-                <Search className="text-muted-foreground pointer-events-none absolute top-2.5 left-2 h-4 w-4" />
+                <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
                 <Input
+                  controlSize="sm"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="搜索"
-                  className="pl-8"
+                  aria-label="过滤模板名称"
+                  className="pr-7 pl-8"
                 />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="清空过滤"
+                    onClick={() => setQuery('')}
+                    className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </CardHeader>
@@ -783,7 +812,15 @@ export function PromptManagementPage() {
                         : 'text-muted-foreground'
                     )}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {filename === file.name && hasUnsavedChanges && (
+                        <span
+                          aria-hidden="true"
+                          data-unsaved-dot="true"
+                          title="有未保存修改"
+                          className="size-2 shrink-0 rounded-full bg-amber-500"
+                        />
+                      )}
                       <div className="truncate font-medium" title={file.display_name || file.name}>
                         {file.display_name || file.name}
                       </div>
@@ -829,10 +866,17 @@ export function PromptManagementPage() {
             isMobileViewport && !mobileEditing && 'hidden'
           )}
         >
-          <CardHeader className="flex flex-col gap-2 space-y-0 p-3 pb-2 sm:gap-3 sm:p-6 sm:pb-3">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+          <CardHeader className="flex flex-col gap-2 space-y-0 border-b p-3 pb-2.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <div className="min-w-0">
                 <CardTitle className="flex items-center gap-2 truncate text-sm">
+                  {hasUnsavedChanges && (
+                    <span
+                      aria-label="未保存修改"
+                      title="有未保存修改 (Ctrl+S 保存)"
+                      className="size-2 shrink-0 rounded-full bg-amber-500"
+                    />
+                  )}
                   <span className="truncate">
                     {selectedFile?.display_name || filename || '未选择文件'}
                   </span>
@@ -850,17 +894,12 @@ export function PromptManagementPage() {
                     </Badge>
                   )}
                 </CardTitle>
-                <p className="text-muted-foreground mt-1 text-xs">
+                <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
                   {language}
                   {selectedFile ? ` · ${formatFileSize(selectedFile.size)}` : ''}
                   {versions.length > 0 ? ` · ${versions.length} 个自定义版本` : ''}
                   {hasUnsavedChanges ? ' · 有未保存修改' : ''}
                 </p>
-                {selectedFile?.description && (
-                  <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">
-                    {selectedFile.description}
-                  </p>
-                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Select

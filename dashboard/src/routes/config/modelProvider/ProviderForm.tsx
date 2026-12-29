@@ -40,7 +40,7 @@ interface ProviderFormProps {
   editingIndex: number | null
   providers: APIProvider[]
   onSave: (provider: APIProvider, index: number | null, templateId?: string) => Promise<void> | void
-  tourState: { isRunning: boolean }
+  tourState?: { isRunning: boolean }
 }
 
 export function ProviderForm({
@@ -254,7 +254,7 @@ export function ProviderForm({
         className="max-w-[95vw] sm:[--dialog-width:50rem]"
         aria-describedby={undefined}
         data-tour="provider-dialog"
-        preventOutsideClose={tourState.isRunning}
+        preventOutsideClose={Boolean(tourState?.isRunning)}
         confirmOnEnter
       >
         <DialogHeader>

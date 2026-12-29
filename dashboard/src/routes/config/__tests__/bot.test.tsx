@@ -227,15 +227,11 @@ const EXPECTED_FIELD_HOOKS: Array<[string, 'replace' | 'wrapper' | 'hidden']> = 
   ['bot.alias_names', 'replace'],
   ['bot.qq_account', 'hidden'],
   ['bot.platforms', 'hidden'],
-  ['personality.multiple_reply_style', 'replace'],
+  ['personality.personality', 'replace'],
+  ['personality.reply_style', 'replace'],
   ['chat.reply_style.chat_prompts', 'replace'],
-  ['chat.reply_timing.talk_value_rules', 'replace'],
-  ['experimental.focus_chat_whitelist', 'replace'],
-  ['experimental.focus_groups', 'replace'],
-  ['keyword_reaction.keyword_rules', 'replace'],
+  ['chat.reply_timing.private_reply_pause_rules', 'replace'],
   ['keyword_reaction.regex_rules', 'replace'],
-  ['mcp.client.roots.items', 'replace'],
-  ['mcp.servers', 'replace'],
 ]
 
 function chatSubtabSchema(): { schema: ConfigSchema } {
@@ -506,8 +502,8 @@ describe('BotConfigPage 特征化', () => {
       expect(configApi.getBotConfigRaw).toHaveBeenCalledTimes(1)
       // \n 转义序列被展开成真实换行
       expect(editor).toHaveValue('title = "hello\nworld"')
-      // 文件模式提示默认可见
-      expect(screen.getByText('文件模式：')).toBeInTheDocument()
+      // 不再渲染冗余文件模式说明横幅
+      expect(screen.queryByText('文件模式：')).not.toBeInTheDocument()
     })
 
     it('编辑后保存：换行被转义回 \\n，保存成功后回读配置', async () => {
@@ -546,19 +542,19 @@ describe('BotConfigPage 特征化', () => {
       )
       expect(configApi.updateBotConfigRaw).not.toHaveBeenCalled()
       // 错误面板展示翻译后的错误信息
-      expect(await screen.findByText('⚠️ TOML 格式错误：')).toBeInTheDocument()
+      expect(await screen.findByText('TOML 格式错误')).toBeInTheDocument()
     })
 
-    it('关闭文件模式提示后写入 localStorage 不再展示', async () => {
+    it('支持 Ctrl+S 快捷键立即保存表单与源码修改', async () => {
       const user = userEvent.setup()
       await renderBotPage()
 
-      await selectMoreMode(user, '源文件编辑')
-      await screen.findByText('文件模式：')
-      await user.click(screen.getByRole('button', { name: '关闭文件模式提示' }))
+      await enterDetailMode(user)
+      await user.click(screen.getByText('change-personality-personality'))
+      expect(screen.getByRole('button', { name: '未保存 · 保存' })).toBeInTheDocument()
 
-      expect(screen.queryByText('文件模式：')).not.toBeInTheDocument()
-      expect(localStorage.getItem('bot-config-file-mode-notice-dismissed')).toBe('true')
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+      await waitFor(() => expect(configApi.updateBotConfig).toHaveBeenCalledTimes(1))
     })
   })
 
@@ -616,21 +612,14 @@ describe('BotConfigPage 特征化', () => {
       expect(screen.getByTestId('form-personality')).toHaveAttribute('data-advanced', 'true')
     })
 
-    it('首次进入实验性 tab 弹出提示，确认后写入 localStorage', async () => {
-      localStorage.setItem('bot-config-tabs-guide-dismissed', 'true')
+    it('进入实验性 tab 直接展示表单，不弹出免责横幅', async () => {
       const user = userEvent.setup()
       await renderBotPage()
       await enterDetailMode(user)
 
       await selectConfigPage(user, '实验性')
 
-      // 实验性功能提示对话框
-      expect(await screen.findByText('实验性功能')).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: '我知道了' }))
-
-      await waitFor(() => expect(screen.queryByText('实验性功能')).not.toBeInTheDocument())
-      expect(localStorage.getItem('bot-config-experimental-features-notice-dismissed')).toBe('true')
-      // tab 内容为实验性分节表单
+      expect(screen.queryByText('实验性功能')).not.toBeInTheDocument()
       expect(screen.getByTestId('form-experimental')).toBeInTheDocument()
     })
 
@@ -672,7 +661,7 @@ describe('BotConfigPage 特征化', () => {
     it('卸载时注销全部字段 hook', async () => {
       const { unmount } = await renderBotPage()
       expect(fieldHooks.has('bot.platform')).toBe(true)
-      expect(fieldHooks.has('experimental.focus_groups')).toBe(true)
+      expect(fieldHooks.has('personality.reply_style')).toBe(true)
 
       unmount()
 
@@ -930,10 +919,10 @@ describe('BotConfigPage 特征化', () => {
       const editor = await screen.findByPlaceholderText('TOML 配置内容')
       fireEvent.change(editor, { target: { value: 'a =' } })
       await user.click(await getSaveMenuItem(user))
-      expect(await screen.findByText('⚠️ TOML 格式错误：')).toBeInTheDocument()
+      expect(await screen.findByText('TOML 格式错误')).toBeInTheDocument()
 
       fireEvent.change(editor, { target: { value: 'title = "fixed"' } })
-      expect(screen.queryByText('⚠️ TOML 格式错误：')).not.toBeInTheDocument()
+      expect(screen.queryByText('TOML 格式错误')).not.toBeInTheDocument()
     })
 
     it('加载时展开双引号内的 \\t/\\\\，保存时再转回转义序列', async () => {
@@ -1060,7 +1049,7 @@ describe('BotConfigPage 特征化', () => {
       expect(screen.queryByRole('button', { name: '更多' })).not.toBeInTheDocument()
     })
 
-    it('第一个 tab 就是实验性时进入详细设置即弹出提示', async () => {
+    it('第一个 tab 就是实验性时直接渲染表单不弹提示', async () => {
       vi.mocked(configApi.getBotConfigSchema).mockResolvedValue({
         schema: {
           className: 'BotConfigRoot',
@@ -1079,36 +1068,9 @@ describe('BotConfigPage 特征化', () => {
           },
         },
       } as never)
-      localStorage.setItem('bot-config-tabs-guide-dismissed', 'true')
       render(<BotConfigPage />)
-      expect(await screen.findByText('实验性功能')).toBeInTheDocument()
-    })
-
-    it('已关闭实验性提示后再进入该 tab 不再弹出', async () => {
-      localStorage.setItem('bot-config-tabs-guide-dismissed', 'true')
-      localStorage.setItem('bot-config-experimental-features-notice-dismissed', 'true')
-      const user = userEvent.setup()
-      await renderBotPage()
-      await enterDetailMode(user)
-
-      await selectConfigPage(user, '实验性')
-
-      expect(screen.queryByText('实验性功能')).not.toBeInTheDocument()
       expect(await screen.findByTestId('form-experimental')).toBeInTheDocument()
-    })
-
-    it('Escape 关闭实验性提示并写入 localStorage', async () => {
-      localStorage.setItem('bot-config-tabs-guide-dismissed', 'true')
-      const user = userEvent.setup()
-      await renderBotPage()
-      await enterDetailMode(user)
-
-      await selectConfigPage(user, '实验性')
-      expect(await screen.findByText('实验性功能')).toBeInTheDocument()
-
-      await user.keyboard('{Escape}')
-      await waitFor(() => expect(screen.queryByText('实验性功能')).not.toBeInTheDocument())
-      expect(localStorage.getItem('bot-config-experimental-features-notice-dismissed')).toBe('true')
+      expect(screen.queryByText('实验性功能')).not.toBeInTheDocument()
     })
 
     it('全部为高级栏目时下拉菜单直接显示全部栏目', async () => {
@@ -1456,8 +1418,7 @@ describe('BotConfigPage 补充覆盖', () => {
     expect(configApi.updateBotConfigRaw).not.toHaveBeenCalled()
   })
 
-  it('关闭文件模式提示后仍展示 TOML 错误面板', async () => {
-    localStorage.setItem('bot-config-file-mode-notice-dismissed', 'true')
+  it('TOML 错误面板独立展示且不显示多余文件模式提示', async () => {
     const user = userEvent.setup()
     await renderBotPage()
     await selectMoreMode(user, '源文件编辑')
@@ -1466,8 +1427,7 @@ describe('BotConfigPage 补充覆盖', () => {
 
     fireEvent.change(editor, { target: { value: 'a =' } })
     await user.click(await getSaveMenuItem(user))
-    expect(await screen.findByText('⚠️ TOML 格式错误：')).toBeInTheDocument()
-    expect(screen.queryByText('文件模式：')).not.toBeInTheDocument()
+    expect(await screen.findByText('TOML 格式错误')).toBeInTheDocument()
   })
 
   it('分区自动保存进行中时按钮显示自动保存中', async () => {

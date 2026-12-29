@@ -230,7 +230,8 @@ def test_disabled_webui_does_not_load_webui_app(app_state, monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
     app = create_app(webui_enabled=False)
-    assert len(app.routes) == 2
+    assert app.state.webui is None
+    assert not any(getattr(route, "path", None) == "/" for route in app.routes)
 
 
 @pytest.mark.asyncio

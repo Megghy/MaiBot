@@ -1,17 +1,17 @@
-/**
- * useQuickShortcuts —— 首页快捷菜单领域 hook（页面逻辑下沉）。
- *
- * 收编 index.tsx 的快捷菜单状态机：
- * - quickShortcutIds（localStorage 持久化）、dialog 开关、搜索关键字
- * - 插件快捷入口（pluginShortcuts / isPluginShortcutsLoading + 加载 effect）
- * - quickShortcutOptions / map / selected / filtered 派生态，toggle / reset 操作
- *
- * 设计判断：
- * - 快捷菜单内置项依赖外部交互态（重启），故由调用方注入
- *   handleRestart / isRestarting，hook 负责编排其余全部逻辑。
- * - 插件快捷入口的纯函数 helper（id 编解码、schema 解析等）随 hook 一并下沉。
- */
-import { BookOpen, FileText, HardDrive, MessageSquare, Puzzle, RotateCcw, Settings } from 'lucide-react'
+import {
+  Activity,
+  Bot,
+  Box,
+  BrainCircuit,
+  FileText,
+  HardDrive,
+  MessageSquare,
+  MessagesSquare,
+  Puzzle,
+  RotateCcw,
+  Settings,
+  Smile,
+} from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -28,21 +28,22 @@ import {
 
 import type { QuickShortcutDefinition } from '../types'
 
-const QUICK_SHORTCUT_STORAGE_KEY = 'maibot-home-quick-shortcuts'
+const QUICK_SHORTCUT_STORAGE_KEY = 'maibot-home-quick-shortcuts-v2'
 const DEFAULT_QUICK_SHORTCUT_IDS = [
-  'route:logs',
-  'route:settings-appearance',
-  'route:model-list',
-  'route:chat',
-  'route:logs:replyer',
-  'route:logs:reasoning',
-]
-const SIDEBAR_REDUNDANT_SHORTCUT_IDS = new Set([
-  'route:plugin-market',
-  'route:plugin-config',
-  'route:model-providers',
+  'route:chat-memory',
+  'route:model-tasks',
   'route:bot-config',
-  'route:emoji',
+  'route:plugin-config',
+  'route:planner-monitor',
+  'route:logs',
+]
+
+const REMOVED_SHORTCUT_IDS = new Set([
+  'route:plugin-market',
+  'external:docs',
+  'route:person',
+  'route:computer',
+  'route:agent',
 ])
 
 function loadQuickShortcutIds(): string[] {
@@ -63,7 +64,7 @@ function loadQuickShortcutIds(): string[] {
         (item): item is string => typeof item === 'string' && item.length > 0
       )
       const uniqueIds = Array.from(new Set(ids))
-      const filteredIds = uniqueIds.filter((id) => !SIDEBAR_REDUNDANT_SHORTCUT_IDS.has(id))
+      const filteredIds = uniqueIds.filter((id) => !REMOVED_SHORTCUT_IDS.has(id))
       const normalizedIds = filteredIds.length > 0 ? filteredIds : fallback
       if (
         normalizedIds.length !== uniqueIds.length ||
@@ -133,7 +134,6 @@ async function loadPluginTabShortcuts(
   t: TFunction,
   selectedTabIds?: Set<string>
 ): Promise<QuickShortcutDefinition[]> {
-  // 单个插件 schema 拉取失败不应中断整体快捷入口加载，按空处理
   let schema: PluginConfigSchema
   try {
     schema = await getPluginConfigSchema(plugin.id)
@@ -208,10 +208,7 @@ interface UseQuickShortcutsParams {
   handleRestart: () => void | Promise<void>
 }
 
-export function useQuickShortcuts({
-  isRestarting,
-  handleRestart,
-}: UseQuickShortcutsParams) {
+export function useQuickShortcuts({ isRestarting, handleRestart }: UseQuickShortcutsParams) {
   const { t } = useTranslation()
   const [quickShortcutIds, setQuickShortcutIds] = useState<string[]>(loadQuickShortcutIds)
   const [quickShortcutDialogOpen, setQuickShortcutDialogOpen] = useState(false)
@@ -314,6 +311,126 @@ export function useQuickShortcuts({
   const quickShortcutOptions = useMemo<QuickShortcutDefinition[]>(
     () => [
       {
+        id: 'route:chat-memory',
+        category: 'resource',
+        label: '群聊记忆',
+        description: '/resource/chat-memory',
+        icon: MessagesSquare,
+        href: '/resource/chat-memory',
+      },
+      {
+        id: 'route:model-tasks',
+        category: 'config',
+        label: '模型路由',
+        description: '/config/model?tab=tasks',
+        icon: Box,
+        href: '/config/model?tab=tasks',
+      },
+      {
+        id: 'route:bot-config',
+        category: 'config',
+        label: '人设配置',
+        description: '/config/bot',
+        icon: Bot,
+        href: '/config/bot',
+      },
+      {
+        id: 'route:plugin-config',
+        category: 'plugin',
+        label: '插件配置',
+        description: '/plugin-config',
+        icon: Puzzle,
+        href: '/plugin-config',
+      },
+      {
+        id: 'route:planner-monitor',
+        category: 'monitor',
+        label: '推理监控',
+        description: '/planner-monitor',
+        icon: Activity,
+        href: '/planner-monitor',
+      },
+      {
+        id: 'route:logs',
+        category: 'monitor',
+        label: t('home.quickActions.viewLogs'),
+        description: '/logs',
+        icon: FileText,
+        href: '/logs',
+      },
+      {
+        id: 'route:logs:reasoning',
+        category: 'monitor',
+        label: t('home.quickActions.reasoningLogs'),
+        description: '/reasoning-process',
+        icon: BrainCircuit,
+        href: '/reasoning-process',
+      },
+      {
+        id: 'route:logs:replyer',
+        category: 'monitor',
+        label: t('home.quickActions.replyerLogs'),
+        description: '/reasoning-process?stage=replyer',
+        icon: FileText,
+        href: '/reasoning-process?stage=replyer',
+      },
+      {
+        id: 'route:logs:planner',
+        category: 'monitor',
+        label: t('home.quickActions.plannerLogs'),
+        description: '/reasoning-process?stage=planner',
+        icon: FileText,
+        href: '/reasoning-process?stage=planner',
+      },
+      {
+        id: 'route:prompts',
+        category: 'config',
+        label: 'Prompt 管理',
+        description: '/config/prompts',
+        icon: FileText,
+        href: '/config/prompts',
+      },
+      {
+        id: 'route:model-list',
+        category: 'config',
+        label: t('home.quickActions.modelList'),
+        description: '/config/model?tab=models',
+        icon: Box,
+        href: '/config/model?tab=models',
+      },
+      {
+        id: 'route:emoji',
+        category: 'resource',
+        label: '表情库',
+        description: '/resource/emoji',
+        icon: Smile,
+        href: '/resource/emoji',
+      },
+      {
+        id: 'route:chat',
+        category: 'system',
+        label: t('home.quickActions.chat'),
+        description: '/chat',
+        icon: MessageSquare,
+        href: '/chat',
+      },
+      {
+        id: 'route:data-transfer',
+        category: 'resource',
+        label: '文件与备份',
+        description: '/data-transfer',
+        icon: HardDrive,
+        href: '/data-transfer',
+      },
+      {
+        id: 'route:settings-appearance',
+        category: 'system',
+        label: t('home.quickActions.appearanceSettings'),
+        description: '/settings?tab=appearance',
+        icon: Settings,
+        href: '/settings?tab=appearance',
+      },
+      {
         id: 'action:restart',
         category: 'system',
         label: isRestarting ? t('home.quickActions.restarting') : t('home.quickActions.restart'),
@@ -322,72 +439,7 @@ export function useQuickShortcuts({
         action: handleRestart,
         disabled: isRestarting,
       },
-      {
-        id: 'route:logs',
-        category: 'monitor',
-        label: t('home.quickActions.viewLogs'),
-        description: t('home.quickActions.descriptions.viewLogs'),
-        icon: FileText,
-        href: '/logs',
-      },
-      {
-        id: 'route:chat',
-        category: 'system',
-        label: t('home.quickActions.chat'),
-        description: t('home.quickActions.descriptions.chat'),
-        icon: MessageSquare,
-        href: '/chat',
-      },
-      {
-        id: 'external:docs',
-        category: 'external',
-        label: t('home.quickActions.docs'),
-        description: t('home.quickActions.descriptions.docs'),
-        icon: BookOpen,
-        href: 'https://docs.mai-mai.org',
-        external: true,
-      },
-      ...(['replyer', 'planner', 'reasoning'] as const).map((stage) => ({
-        id: `route:logs:${stage}`,
-        category: 'monitor' as const,
-        label: t(`home.quickActions.${stage}Logs`),
-        description: t(`home.quickActions.descriptions.${stage}Logs`),
-        icon: FileText,
-        href: stage === 'reasoning' ? '/reasoning-process' : `/reasoning-process?stage=${stage}`,
-      })),
       ...configShortcuts,
-      {
-        id: 'route:settings-appearance',
-        category: 'system',
-        label: t('home.quickActions.appearanceSettings'),
-        description: t('home.quickActions.descriptions.appearanceSettings'),
-        icon: Settings,
-        href: '/settings?tab=appearance',
-      },
-      {
-        id: 'route:settings-local-cache',
-        category: 'system',
-        label: t('home.quickActions.localCache'),
-        description: t('home.quickActions.descriptions.localCache'),
-        icon: HardDrive,
-        href: '/settings?tab=local-cache',
-      },
-      {
-        id: 'route:model-list',
-        category: 'config',
-        label: t('home.quickActions.modelList'),
-        description: t('home.quickActions.descriptions.modelList'),
-        icon: Settings,
-        href: '/config/model?tab=models',
-      },
-      {
-        id: 'route:model-tasks',
-        category: 'config',
-        label: t('home.quickActions.modelTasks'),
-        description: t('home.quickActions.descriptions.modelTasks'),
-        icon: Settings,
-        href: '/config/model?tab=tasks',
-      },
       ...pluginShortcuts,
     ],
     [configShortcuts, handleRestart, isRestarting, pluginShortcuts, t]

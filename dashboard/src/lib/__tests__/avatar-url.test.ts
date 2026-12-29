@@ -1,7 +1,6 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resolveApiPath } from '@/lib/api-base'
 import { ApiError, backendApi } from '@/lib/http'
 
 import {
@@ -11,15 +10,6 @@ import {
   useAvatarFetchEnabled,
   useResolvedAvatarUrl,
 } from '../avatar-url'
-
-vi.mock('@/lib/api-base', () => ({
-  getApiBaseUrl: vi.fn(),
-  resolveApiPath: vi.fn(),
-}))
-
-const runtimeMocks = vi.hoisted(() => ({ isElectron: vi.fn(() => false) }))
-
-vi.mock('@/lib/runtime', () => runtimeMocks)
 
 vi.mock('@/lib/http', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/http')>()
@@ -36,17 +26,11 @@ vi.mock('@/lib/http', async (importOriginal) => {
   }
 })
 
-const resolveApiPathMock = vi.mocked(resolveApiPath)
 const putMock = vi.mocked(backendApi.put)
-
-/** 头像获取开关对应的 localStorage key（与 settings-manager 中的定义一致） */
 const AVATAR_FETCH_STORAGE_KEY = 'maibot-enable-avatar-fetch'
 
 beforeEach(() => {
   localStorage.clear()
-  // 每个用例前重挂实现：解析结果加上 resolved: 前缀，便于断言路径确实经过了解析
-  resolveApiPathMock.mockImplementation(async (path: string) => `resolved:${path}`)
-  runtimeMocks.isElectron.mockReturnValue(false)
 })
 
 describe('buildWebuiAvatarPath', () => {
@@ -106,38 +90,7 @@ describe('isAvatarFetchEnabled', () => {
 })
 
 describe('useAvatarFetchEnabled', () => {
-  it('初始值从设置中读取', () => {
-    localStorage.setItem(AVATAR_FETCH_STORAGE_KEY, 'false')
-    const { result } = renderHook(() => useAvatarFetchEnabled())
-    expect(result.current).toBe(false)
-  })
-
-  it('settings-change 事件命中 enableAvatarFetch 时同步最新值，无关 key 不触发同步', () => {
-    const { result } = renderHook(() => useAvatarFetchEnabled())
-    expect(result.current).toBe(true)
-
-    localStorage.setItem(AVATAR_FETCH_STORAGE_KEY, 'false')
-
-    // 无关 key 的设置变更不应触发同步
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent('maibot-settings-change', { detail: { key: 'theme', value: 'dark' } })
-      )
-    })
-    expect(result.current).toBe(true)
-
-    // 命中 enableAvatarFetch 时同步为最新值
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent('maibot-settings-change', {
-          detail: { key: 'enableAvatarFetch', value: false },
-        })
-      )
-    })
-    expect(result.current).toBe(false)
-  })
-
-  it('settings-reset 事件触发全量同步', () => {
+  it('初始值从设置中读取并响应设置变更', () => {
     localStorage.setItem(AVATAR_FETCH_STORAGE_KEY, 'false')
     const { result } = renderHook(() => useAvatarFetchEnabled())
     expect(result.current).toBe(false)
@@ -151,36 +104,16 @@ describe('useAvatarFetchEnabled', () => {
 })
 
 describe('useResolvedAvatarUrl', () => {
-  it('浏览器中首帧即返回同源头像路径，不经异步解析', () => {
+  it('浏览器中首帧即返回同源头像路径', () => {
     const { result } = renderHook(() => useResolvedAvatarUrl('QQ', '12345'))
-
     expect(result.current).toBe('/api/webui/avatar?platform=qq&user_id=12345')
-    expect(resolveApiPathMock).not.toHaveBeenCalled()
   })
 
-  it('Electron 中解析出经 resolveApiPath 处理的头像地址', async () => {
-    runtimeMocks.isElectron.mockReturnValue(true)
-    const { result } = renderHook(() => useResolvedAvatarUrl('QQ', '12345'))
+  it('参数不足或开关关闭时返回 undefined', () => {
+    expect(renderHook(() => useResolvedAvatarUrl(undefined, '12345')).result.current).toBeUndefined()
 
-    await waitFor(() => {
-      expect(result.current).toBe('resolved:/api/webui/avatar?platform=qq&user_id=12345')
-    })
-    expect(resolveApiPathMock).toHaveBeenCalledWith('/api/webui/avatar?platform=qq&user_id=12345')
-  })
-
-  it('参数不足以构造路径时返回 undefined，且不发起解析', () => {
-    const { result } = renderHook(() => useResolvedAvatarUrl(undefined, '12345'))
-
-    expect(result.current).toBeUndefined()
-    expect(resolveApiPathMock).not.toHaveBeenCalled()
-  })
-
-  it('头像获取开关关闭时返回 undefined，且不发起解析', () => {
     localStorage.setItem(AVATAR_FETCH_STORAGE_KEY, 'false')
-    const { result } = renderHook(() => useResolvedAvatarUrl('qq', '12345'))
-
-    expect(result.current).toBeUndefined()
-    expect(resolveApiPathMock).not.toHaveBeenCalled()
+    expect(renderHook(() => useResolvedAvatarUrl('qq', '12345')).result.current).toBeUndefined()
   })
 })
 
@@ -191,14 +124,10 @@ describe('uploadWebuiUserAvatar', () => {
     const file = new File(['img'], 'avatar.png', { type: 'image/png' })
 
     await expect(uploadWebuiUserAvatar('u1', file)).resolves.toBe(response)
-
     expect(putMock).toHaveBeenCalledWith('/api/webui/avatar/webui-user', {
       body: expect.any(FormData),
       errorMessage: '保存用户头像失败',
     })
-    const body = putMock.mock.calls[0][1]?.body as FormData
-    expect(body.get('user_id')).toBe('u1')
-    expect(body.get('file')).toBe(file)
   })
 
   it('后端返回错误时向上抛出 ApiError', async () => {

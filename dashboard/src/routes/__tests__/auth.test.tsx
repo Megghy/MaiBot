@@ -6,13 +6,11 @@ import { AuthPage } from '../auth'
 import * as authLib from '@/lib/auth'
 import { authApi } from '@/lib/http'
 
-// navigate / setTheme 需要跨 vi.mock 工厂共享，用 vi.hoisted 提前创建
 const { navigateMock, setThemeMock } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
   setThemeMock: vi.fn(),
 }))
 
-// t 必须在工厂内只创建一次保持稳定引用，否则依赖 [t] 的 useCallback 失稳导致 effect 无限重跑
 vi.mock('react-i18next', () => {
   const t = (key: string) => key
   return { useTranslation: () => ({ t }) }
@@ -22,7 +20,6 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigateMock,
 }))
 
-// 主题固定为 light（非 system），避免走 matchMedia 分支；dashboardStyle 非 future-retro 不渲染齿轮装饰
 vi.mock('@/components/use-theme', () => ({
   useTheme: () => ({
     theme: 'light',
@@ -33,7 +30,6 @@ vi.mock('@/components/use-theme', () => ({
 
 vi.mock('@/lib/auth', () => ({
   checkAuthStatus: vi.fn(),
-  getSetupStatus: vi.fn(),
 }))
 
 vi.mock('@/lib/http', () => ({
@@ -41,63 +37,39 @@ vi.mock('@/lib/http', () => ({
 }))
 
 const checkAuthStatusMock = vi.mocked(authLib.checkAuthStatus)
-const getSetupStatusMock = vi.mocked(authLib.getSetupStatus)
 const postMock = vi.mocked(authApi.post)
 
 beforeEach(() => {
-  // 默认：未登录、无首次配置信息、URL 干净（不带 token）
   checkAuthStatusMock.mockResolvedValue(false)
-  getSetupStatusMock.mockResolvedValue(null)
   window.history.replaceState(null, '', '/auth')
 })
 
 afterEach(() => {
   cleanup()
+  vi.clearAllMocks()
   window.history.replaceState(null, '', '/')
 })
 
-/** 获取 token 输入框（Label htmlFor 关联到 Input#token） */
 function getTokenInput(): HTMLInputElement {
   return screen.getByLabelText('Access Token')
 }
 
 describe('AuthPage 认证状态检查', () => {
   it('认证状态检查未完成时显示加载文案', () => {
-    // 永不 resolve 的 Promise 模拟检查进行中
     checkAuthStatusMock.mockReturnValue(new Promise<boolean>(() => {}))
     render(<AuthPage />)
     expect(screen.getByText('auth.checkingAuth')).toBeInTheDocument()
-    // 表单尚未渲染
     expect(screen.queryByLabelText('Access Token')).not.toBeInTheDocument()
   })
 
-  it('已认证且非首次配置时跳转首页，并清理 URL 中残留的 token', async () => {
+  it('已认证时直接跳转首页，并清理 URL 中残留的 token', async () => {
     window.history.replaceState(null, '', '/auth?token=leftover')
     checkAuthStatusMock.mockResolvedValue(true)
-    getSetupStatusMock.mockResolvedValue({
-      is_first_setup: false,
-      token_source: 'custom',
-      requires_custom_token: false,
-    })
     render(<AuthPage />)
 
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/' }))
-    // 已登录场景下 URL 中的 token 也应被剥离，避免外泄
     expect(window.location.search).toBe('')
-    // 不应触发 token 验证请求
     expect(postMock).not.toHaveBeenCalled()
-  })
-
-  it('已认证但需要首次配置时跳转到 /setup', async () => {
-    checkAuthStatusMock.mockResolvedValue(true)
-    getSetupStatusMock.mockResolvedValue({
-      is_first_setup: true,
-      token_source: 'generated',
-      requires_custom_token: true,
-    })
-    render(<AuthPage />)
-
-    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/setup' }))
   })
 
   it('未认证时渲染登录表单', async () => {
@@ -122,7 +94,7 @@ describe('AuthPage 手动提交登录', () => {
     expect(postMock).not.toHaveBeenCalled()
   })
 
-  it('验证成功（非首次配置）时以正确参数请求后端并跳转首页', async () => {
+  it('验证成功时请求后端并跳转首页', async () => {
     postMock.mockResolvedValue({ valid: true })
     const user = userEvent.setup()
     render(<AuthPage />)
@@ -138,20 +110,7 @@ describe('AuthPage 手动提交登录', () => {
       })
     )
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/' }))
-    // 验证成功后会再次探测认证状态（初次挂载 1 次 + 验证成功后 1 次）
     expect(checkAuthStatusMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('验证成功且后端标记首次配置时跳转 /setup', async () => {
-    postMock.mockResolvedValue({ valid: true, is_first_setup: true })
-    const user = userEvent.setup()
-    render(<AuthPage />)
-    await screen.findByText('auth.welcome')
-
-    await user.type(getTokenInput(), 'first-time-token')
-    await user.click(screen.getByRole('button', { name: 'auth.verifyEnter' }))
-
-    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/setup' }))
   })
 
   it('后端返回 valid=false 时展示后端 message 且不跳转', async () => {
@@ -206,7 +165,6 @@ describe('AuthPage URL token 自动登录', () => {
       })
     )
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/' }))
-    // token 已从 URL 中移除，避免刷新/复制链接时再次暴露
     expect(window.location.search).toBe('')
   })
 
@@ -231,7 +189,6 @@ describe('AuthPage URL token 自动登录', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('自动登录失败')
     expect(getTokenInput().value).toBe('bad-url-token')
-    // 即使验证失败，URL 中的 token 也已被剥离
     expect(window.location.search).toBe('')
     expect(navigateMock).not.toHaveBeenCalled()
   })

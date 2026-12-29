@@ -11,7 +11,6 @@ from src.common.logger import get_logger
 from src.config.config import config_manager
 from src.config.official_configs import ChatMemoryConfig
 from src.core.tooling import ToolInvocation
-from src.mcp_module.service import get_mcp_service
 from src.web_search.config import WebRuntimeConfig, resolve_web_search_config
 from src.web_search.models import SearchResult
 from src.web_search.service import WebSearchService
@@ -209,7 +208,7 @@ async def enrich_lore_row(
     if reservation != "reserved":
         return {"enriched": False, "status": reservation, "row": _row_dict(row)}
 
-    service = web_service or WebSearchService(get_mcp_service())
+    service = web_service or WebSearchService()
     try:
         response = await _search(store, session_id, row, query, service, web_config, cfg)
         if not response["matched"]:

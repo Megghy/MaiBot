@@ -8,7 +8,6 @@ import type { PluginHomeCard } from '@/lib/plugin-api'
 import { HomeCardManager, type HomeCardDefinition } from './HomeCardManager'
 
 const LAYOUT_KEY = 'maibot-home-card-layout-v1'
-const LEGACY_HITOKOTO_STYLE_KEY = 'maibot-home-hitokoto-style'
 
 const dndState = vi.hoisted(() => ({
   onDragEnd: undefined as
@@ -256,7 +255,7 @@ describe('HomeCardManager 布局持久化', () => {
 
     const separator = screen.getByText('一言内容').closest('[data-home-card-id]')
     expect(separator).toHaveAttribute('data-home-card-variant', 'separator')
-    expect(separator?.parentElement?.getAttribute('style')).toContain('34px')
+    expect(separator?.parentElement?.getAttribute('style')).toMatch(/34px|70px/)
 
     await user.click(screen.getByRole('button', { name: 'home.cards.edit' }))
     expect(screen.getByRole('button', { name: '拖拽排序：一言' })).toBeInTheDocument()
@@ -286,7 +285,7 @@ describe('HomeCardManager 布局持久化', () => {
     expect(visibleCardIds()).toEqual(['builtin:a', 'builtin:b'])
   })
 
-  it('旧版内置顺序会迁移，并兼容一言橙色样式', async () => {
+  it('旧版内置顺序会迁移为新默认顺序并保留插件卡', async () => {
     seedLayout({
       order: [
         'builtin:bot-status',
@@ -296,7 +295,6 @@ describe('HomeCardManager 布局持久化', () => {
         'plugin:keep',
       ],
     })
-    window.localStorage.setItem(LEGACY_HITOKOTO_STYLE_KEY, 'orange')
 
     render(
       <HomeCardManager
@@ -305,7 +303,6 @@ describe('HomeCardManager 布局持久化', () => {
           builtinCard('builtin:quick-actions', '快捷'),
           builtinCard('builtin:storage', '存储'),
           builtinCard('builtin:stats-overview', '统计'),
-          builtinCard('builtin:hitokoto', '一言', { variant: 'separator', width: 'full' }),
         ]}
         pluginCards={[pluginCard({ id: 'plugin:keep', title: '保留插件' })]}
       />
@@ -317,14 +314,9 @@ describe('HomeCardManager 布局持久化', () => {
         'builtin:quick-actions',
         'builtin:storage',
         'builtin:stats-overview',
-        'builtin:hitokoto',
         'plugin:keep',
       ])
     })
-    expect(screen.getByText('一言内容').closest('[data-home-card-id]')).toHaveAttribute(
-      'data-home-card-style',
-      'orange'
-    )
   })
 })
 

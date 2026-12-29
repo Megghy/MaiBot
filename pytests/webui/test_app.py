@@ -18,7 +18,7 @@ def test_ensure_static_path_ready_uses_existing_static_path(tmp_path) -> None:
     assert result == static_path
 
 
-def test_ensure_static_path_ready_logs_install_hint_when_static_assets_are_missing() -> None:
+def test_ensure_static_path_ready_logs_missing_when_static_assets_are_missing() -> None:
     with (
         patch.object(webui_app, "_resolve_static_path", return_value=None),
         patch.object(webui_app.logger, "warning") as warning_mock,
@@ -27,9 +27,6 @@ def test_ensure_static_path_ready_logs_install_hint_when_static_assets_are_missi
 
     assert result is None
     warning_mock.assert_any_call(webui_app.t("startup.webui_static_assets_unavailable"))
-    warning_mock.assert_any_call(
-        webui_app.t("startup.webui_dashboard_package_hint", command=webui_app._MANUAL_INSTALL_COMMAND)
-    )
 
 
 def test_ensure_static_path_ready_logs_index_error_when_static_path_is_invalid(tmp_path) -> None:
@@ -45,9 +42,6 @@ def test_ensure_static_path_ready_logs_index_error_when_static_path_is_invalid(t
     assert result is None
     warning_mock.assert_any_call(
         webui_app.t("startup.webui_index_missing", index_path=static_path / "index.html")
-    )
-    warning_mock.assert_any_call(
-        webui_app.t("startup.webui_dashboard_package_hint", command=webui_app._MANUAL_INSTALL_COMMAND)
     )
 
 
@@ -86,54 +80,24 @@ def test_statistics_report_route_requires_auth(monkeypatch, tmp_path) -> None:
     assert authenticated_response.text == "<html>statistics</html>"
 
 
-def test_resolve_static_path_prefers_installed_dashboard_package(monkeypatch, tmp_path) -> None:
-    package_dist = tmp_path / "site-packages" / "maibot_dashboard" / "dist"
-    package_dist.mkdir(parents=True)
-
-    class _DashboardModule:
-        @staticmethod
-        def get_dist_path() -> Path:
-            return package_dist
-
-    monkeypatch.setattr(webui_app, "_get_project_root", lambda: tmp_path)
-
-    with patch.object(webui_app, "import_module", return_value=_DashboardModule()):
-        resolved_path = webui_app._resolve_static_path()
-
-    assert resolved_path == package_dist
-
-
-def test_resolve_static_path_ignores_dashboard_dist_when_package_is_unavailable(monkeypatch, tmp_path) -> None:
+def test_resolve_static_path_uses_local_dashboard_dist(monkeypatch, tmp_path) -> None:
     dashboard_dist = tmp_path / "dashboard" / "dist"
     dashboard_dist.mkdir(parents=True)
     (dashboard_dist / "index.html").write_text("<html></html>", encoding="utf-8")
 
     monkeypatch.setattr(webui_app, "_get_project_root", lambda: tmp_path)
 
-    with patch.object(webui_app, "import_module", side_effect=ImportError):
-        resolved_path = webui_app._resolve_static_path()
+    resolved_path = webui_app._resolve_static_path()
 
-    assert resolved_path is None
+    assert resolved_path == dashboard_dist
 
 
-def test_resolve_static_path_uses_package_even_when_dashboard_dist_exists(monkeypatch, tmp_path) -> None:
-    dashboard_dist = tmp_path / "dashboard" / "dist"
-    dashboard_dist.mkdir(parents=True)
-
-    package_dist = tmp_path / "site-packages" / "maibot_dashboard" / "dist"
-    package_dist.mkdir(parents=True)
-
-    class _DashboardModule:
-        @staticmethod
-        def get_dist_path() -> Path:
-            return package_dist
-
+def test_resolve_static_path_returns_none_when_local_dist_missing(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(webui_app, "_get_project_root", lambda: tmp_path)
 
-    with patch.object(webui_app, "import_module", return_value=_DashboardModule()):
-        resolved_path = webui_app._resolve_static_path()
+    resolved_path = webui_app._resolve_static_path()
 
-    assert resolved_path == package_dist
+    assert resolved_path is None
 
 
 def test_resolve_safe_static_file_path_allows_regular_static_file(tmp_path) -> None:

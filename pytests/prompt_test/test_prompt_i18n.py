@@ -14,7 +14,6 @@ from src.common.prompt_i18n import (
     list_prompt_templates,
     load_prompt,
 )
-from src.prompt.prompt_manager import PromptManager
 
 
 @pytest.fixture(autouse=True)
@@ -261,8 +260,10 @@ def test_builtin_prompt_templates_have_intro_metadata() -> None:
 
 def test_builtin_emoji_content_analysis_templates_are_localized_consistently() -> None:
     expected_placeholders = {"image_type"}
+    locales = sorted(path.name for path in PROMPTS_ROOT.iterdir() if path.is_dir())
+    assert locales
 
-    for locale in ("zh-CN", "en-US", "ja-JP"):
+    for locale in locales:
         prompt_path = PROMPTS_ROOT / locale / "emoji_content_analysis.prompt"
 
         assert prompt_path.is_file()
@@ -289,24 +290,3 @@ def test_list_prompt_templates_reports_duplicate_name_with_custom_root(tmp_path:
 
     assert "zh-CN/chat/replyer.prompt" in str(exc_info.value)
     assert "zh-CN/system/replyer.prompt" in str(exc_info.value)
-
-
-def test_prompt_manager_load_prompts_prefers_locale_dir(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prompts_root = tmp_path / "prompts"
-    custom_prompts_root = tmp_path / "data" / "custom_prompts"
-    custom_prompts_root.mkdir(parents=True, exist_ok=True)
-    write_prompt(prompts_root, "zh-CN", "replyer", "中文模板")
-    write_prompt(prompts_root, "en-US", "replyer", "English template")
-    set_locale("en-US")
-
-    monkeypatch.setattr("src.prompt.prompt_manager.PROMPTS_DIR", prompts_root, raising=False)
-    monkeypatch.setattr("src.prompt.prompt_manager.CUSTOM_PROMPTS_DIR", custom_prompts_root, raising=False)
-    monkeypatch.setattr("src.prompt.prompt_manager.SUFFIX_PROMPT", ".prompt", raising=False)
-
-    manager = PromptManager()
-    manager.load_prompts()
-
-    assert manager.get_prompt("replyer").template == "English template"

@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useState } from 'react'
 
 import {
   AlertDialog,
@@ -27,9 +27,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { TagChipInput } from '@/components/ui/tag-chip-input'
 import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
 
-import type { FormFieldSpec, FormValues } from './utils'
+import { type FormFieldSpec, type FormValues, parseMemoryTags } from './utils'
 
 export interface ConfirmRequest {
   title: string
@@ -83,97 +85,147 @@ export function MemoryFormDialog({
 }) {
   return (
     <Dialog open={request !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         {request && <MemoryForm key={request.title} request={request} onClose={onClose} />}
       </DialogContent>
     </Dialog>
   )
 }
 
+function getCounterClass(current: number, max: number): string {
+  if (current >= max) return 'text-destructive font-medium'
+  if (current >= Math.floor(max * 0.9)) return 'text-amber-600 dark:text-amber-400'
+  return 'text-muted-foreground'
+}
+
 function MemoryForm({ request, onClose }: { request: FormRequest; onClose: () => void }) {
   const [values, setValues] = useState<FormValues>(request.initial)
   const [saving, setSaving] = useState(false)
-  const invalid = request.fields.some(
-    (field) =>
-      field.kind !== 'number' &&
-      field.kind !== 'select' &&
-      !field.optional &&
-      !String(values[field.name]).trim()
-  )
+  const invalid = request.fields.some((field) => {
+    if (field.kind === 'number' || field.kind === 'select') return false
+    if (field.optional) return false
+    if (field.kind === 'tags') return parseMemoryTags(values[field.name]).length === 0
+    return !String(values[field.name] ?? '').trim()
+  })
+
+  const submit = async () => {
+    if (saving || invalid) return
+    setSaving(true)
+    const done = await request.onSubmit(values)
+    setSaving(false)
+    if (done) onClose()
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      void submit()
+    }
+  }
 
   return (
     <form
       className="space-y-4"
-      onSubmit={async (event) => {
+      onKeyDown={handleKeyDown}
+      onSubmit={(event) => {
         event.preventDefault()
-        setSaving(true)
-        const done = await request.onSubmit(values)
-        setSaving(false)
-        if (done) onClose()
+        void submit()
       }}
     >
       <DialogHeader>
         <DialogTitle>{request.title}</DialogTitle>
       </DialogHeader>
-      {request.fields.map((field) => {
-        const id = `chat-memory-${field.name}`
-        const value = values[field.name]
-        const set = (next: string | number) =>
-          setValues((current) => ({ ...current, [field.name]: next }))
-        return (
-          <div key={field.name} className="space-y-1.5">
-            <div className="flex items-baseline justify-between">
-              <Label htmlFor={id}>{field.label}</Label>
-              {(field.kind === 'text' || field.kind === 'textarea') && (
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {String(value).length}/{field.maxLength}
-                </span>
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
+        {request.fields.map((field) => {
+          const id = `chat-memory-${field.name}`
+          const value = values[field.name]
+          const set = (next: string | number | string[]) =>
+            setValues((current) => ({ ...current, [field.name]: next }))
+          const spanFull =
+            field.colSpan === 2 ||
+            (field.colSpan === undefined && (field.kind === 'textarea' || field.kind === 'tags'))
+          const tagList = field.kind === 'tags' ? parseMemoryTags(value, field.maxTags ?? 12) : []
+          const maxTags = field.kind === 'tags' ? (field.maxTags ?? 12) : 0
+
+          return (
+            <div key={field.name} className={cn('space-y-1.5', spanFull && 'sm:col-span-2')}>
+              <div className="flex items-baseline justify-between gap-2">
+                <Label htmlFor={id}>{field.label}</Label>
+                {(field.kind === 'text' || field.kind === 'textarea') && (
+                  <span
+                    className={cn(
+                      'text-xs tabular-nums',
+                      getCounterClass(String(value ?? '').length, field.maxLength)
+                    )}
+                  >
+                    {String(value ?? '').length}/{field.maxLength}
+                  </span>
+                )}
+                {field.kind === 'tags' && (
+                  <span
+                    className={cn('text-xs tabular-nums', getCounterClass(tagList.length, maxTags))}
+                  >
+                    {tagList.length}/{maxTags}
+                  </span>
+                )}
+              </div>
+              {field.kind === 'select' ? (
+                <Select value={String(value ?? '')} onValueChange={set}>
+                  <SelectTrigger id={id}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {field.options.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : field.kind === 'number' ? (
+                <Input
+                  id={id}
+                  type="number"
+                  min={field.min}
+                  max={field.max}
+                  step={1}
+                  value={Number(value ?? field.min)}
+                  onChange={(event) => set(Number(event.target.value))}
+                  className="tabular-nums"
+                />
+              ) : field.kind === 'tags' ? (
+                <TagChipInput
+                  id={id}
+                  value={tagList}
+                  onChange={set}
+                  maxTags={maxTags}
+                  maxTagLength={field.maxTagLength}
+                  placeholder={field.placeholder}
+                  aria-label={field.label}
+                />
+              ) : field.kind === 'textarea' ? (
+                <Textarea
+                  id={id}
+                  rows={field.rows ?? 3}
+                  maxLength={field.maxLength}
+                  placeholder={field.placeholder}
+                  value={String(value ?? '')}
+                  onChange={(event) => set(event.target.value)}
+                  className="resize-y leading-relaxed"
+                />
+              ) : (
+                <Input
+                  id={id}
+                  maxLength={field.maxLength}
+                  placeholder={field.placeholder}
+                  value={String(value ?? '')}
+                  onChange={(event) => set(event.target.value)}
+                />
               )}
             </div>
-            {field.kind === 'select' ? (
-              <Select value={String(value)} onValueChange={set}>
-                <SelectTrigger id={id}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {field.options.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : field.kind === 'number' ? (
-              <Input
-                id={id}
-                type="number"
-                min={field.min}
-                max={field.max}
-                step={1}
-                value={value}
-                onChange={(event) => set(Number(event.target.value))}
-              />
-            ) : field.kind === 'textarea' ? (
-              <Textarea
-                id={id}
-                rows={field.rows ?? 3}
-                maxLength={field.maxLength}
-                placeholder={field.placeholder}
-                value={String(value)}
-                onChange={(event) => set(event.target.value)}
-              />
-            ) : (
-              <Input
-                id={id}
-                maxLength={field.maxLength}
-                placeholder={field.placeholder}
-                value={String(value)}
-                onChange={(event) => set(event.target.value)}
-              />
-            )}
-          </div>
-        )
-      })}
+          )
+        })}
+      </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
           取消

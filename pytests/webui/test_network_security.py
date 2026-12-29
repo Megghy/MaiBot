@@ -102,20 +102,3 @@ def test_non_public_error_preserves_dns_results(monkeypatch: pytest.MonkeyPatch,
     assert error.value.hostname == "cnb.cool"
     assert error.value.address == "169.254.1.44"
     assert error.value.resolved_addresses == addresses
-
-
-def test_download_source_error_explains_dns_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.webui.services import git_mirror_service
-
-    def reject_url(url: str, **kwargs: object) -> str:
-        raise network_security.NonPublicAddressError("cnb.cool", "169.254.1.44", {"169.254.1.44"})
-
-    monkeypatch.setattr(git_mirror_service, "validate_public_url", reject_url)
-
-    with pytest.raises(ValueError) as error:
-        git_mirror_service._validate_custom_outbound_url("https://cnb.cool/Mai-with-u/plugin.git", "CNB 镜像")
-
-    message = str(error.value)
-    for detail in ("CNB 镜像", "cnb.cool", "169.254.1.44", "已阻止下载", "DNS", "下载源设置"):
-        assert detail in message
-    assert isinstance(error.value.__cause__, network_security.NonPublicAddressError)

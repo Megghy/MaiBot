@@ -1,7 +1,6 @@
 import type { PluginInfo } from '@/types/plugin'
 import type { PluginType } from '@/types/plugin'
 import type { GitStatus, MaimaiVersion, PluginLoadProgress } from '@/lib/plugin-api'
-import type { PluginStatsData } from '@/lib/plugin-stats'
 
 export const PLUGIN_TYPE_LABELS: Record<PluginType, string> = {
   adapter: '适配器',
@@ -112,5 +111,4 @@ export type {
   GitStatus,
   MaimaiVersion,
   PluginLoadProgress,
-  PluginStatsData,
 }

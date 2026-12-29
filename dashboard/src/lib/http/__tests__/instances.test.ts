@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../errors'
-import { authApi, backendApi, statsApi, STATS_SERVICE_BASE_URL } from '../instances'
+import { authApi, backendApi } from '../instances'
 
 function jsonResponse(data: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(data), { status: 200, ...init })
@@ -13,7 +13,6 @@ function mockFetch(response: Response): ReturnType<typeof vi.fn> {
   return fn
 }
 
-/** 用可写普通对象替换 location，拦截 401 跳转，避免 jsdom 真的改地址 */
 function stubLocation(href = 'http://localhost/dashboard'): { href: string } {
   const locationStub = { href }
   vi.stubGlobal('location', locationStub)
@@ -25,8 +24,8 @@ afterEach(() => {
 })
 
 describe('http instances', () => {
-  it('导出 backendApi / statsApi / authApi 三个客户端实例', () => {
-    for (const client of [backendApi, statsApi, authApi]) {
+  it('导出 backendApi 与 authApi 两个客户端实例', () => {
+    for (const client of [backendApi, authApi]) {
       expect(client).toEqual(
         expect.objectContaining({
           request: expect.any(Function),
@@ -38,15 +37,6 @@ describe('http instances', () => {
         })
       )
     }
-  })
-
-  it('statsApi 请求打到统计服务基址且不携带凭据', async () => {
-    const fetchMock = mockFetch(jsonResponse({ ok: true }))
-
-    await expect(statsApi.get('/surveys')).resolves.toEqual({ ok: true })
-
-    expect(fetchMock.mock.calls[0][0]).toBe(`${STATS_SERVICE_BASE_URL}/surveys`)
-    expect((fetchMock.mock.calls[0][1] as RequestInit).credentials).toBeUndefined()
   })
 
   it('backendApi 遇到 401 时把 location 设到 /auth 并抛出认证错误', async () => {
@@ -70,12 +60,12 @@ describe('http instances', () => {
 
   it('authApi 遇到 401 不跳转登录页，透传后端错误信息', async () => {
     mockFetch(jsonResponse({ detail: 'Token 无效' }, { status: 401 }))
-    const locationStub = stubLocation('http://localhost/setup')
+    const locationStub = stubLocation('http://localhost/auth')
 
     await expect(authApi.get('/api/webui/auth/check')).rejects.toMatchObject({
       message: 'Token 无效',
       status: 401,
     })
-    expect(locationStub.href).toBe('http://localhost/setup')
+    expect(locationStub.href).toBe('http://localhost/auth')
   })
 })

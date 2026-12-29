@@ -44,7 +44,6 @@ from src.plugin_runtime.capabilities import (
     RuntimeComponentCapabilityMixin,
     RuntimeCoreCapabilityMixin,
     RuntimeDataCapabilityMixin,
-    RuntimeRenderCapabilityMixin,
 )
 from src.plugin_runtime.capabilities.registry import register_capability_impls
 from src.plugin_runtime.compat_policy import is_force_plugin_compatibility_enabled
@@ -106,7 +105,6 @@ class PluginRuntimeManager(
     RuntimeCoreCapabilityMixin,
     RuntimeDataCapabilityMixin,
     RuntimeComponentCapabilityMixin,
-    RuntimeRenderCapabilityMixin,
 ):
     """插件运行时管理器（单例）
 
@@ -643,24 +641,11 @@ class PluginRuntimeManager(
             )
             logger.error(f"检测到重复插件 ID，冲突插件将被隔离，其余插件继续加载: {details}")
 
-        # 桌宠已经内置；保留旧插件源码和数据，但不能再启动第二个窗口。
-        known_plugins = await asyncio.to_thread(self._discover_plugin_dependency_map, plugin_dirs)
-        if "sengokucola.desktop-pet" in known_plugins:
-            duplicate_plugin_reasons["sengokucola.desktop-pet"] = (
-                "桌宠已合并到主程序，请在主程序配置中启用 desktop_pet.enabled；旧待办和窗口位置继续沿用。"
-            )
         result = await self._plugin_dependency_pipeline.execute(
             plugin_dirs,
             initial_blocked_plugin_reasons=duplicate_plugin_reasons,
         )
         blocked_plugin_reasons = dict(result.blocked_plugin_reasons)
-        llm_provider_conflicts = await asyncio.to_thread(
-            self._discover_llm_provider_conflicts, plugin_dirs,
-            excluded_plugin_ids=set(blocked_plugin_reasons),
-        )
-        for plugin_id, reason in llm_provider_conflicts.items():
-            existing_reason = blocked_plugin_reasons.get(plugin_id)
-            blocked_plugin_reasons[plugin_id] = f"{existing_reason}；{reason}" if existing_reason else reason
         changed_plugin_ids = self._set_blocked_plugin_reasons(blocked_plugin_reasons)
         return DependencySyncState(
             blocked_changed_plugin_ids=changed_plugin_ids,
@@ -1486,25 +1471,6 @@ class PluginRuntimeManager(
         if supervisor is None:
             raise RuntimeError("插件未运行")
         return await supervisor.config_widgets(plugin_id, action_id)
-
-    def get_desktop_pet_button_plugins(self) -> Dict[str, Any]:
-        if not self._started:
-            return {}
-        plugins: Dict[str, Any] = {}
-        for supervisor in self.supervisors:
-            for plugin_id, contribution in supervisor.get_desktop_pet_button_plugins().items():
-                if plugin_id in plugins:
-                    raise ValueError(f"桌宠按钮插件重复注册: {plugin_id}")
-                plugins[plugin_id] = contribution
-        return plugins
-
-    async def desktop_pet_buttons(self, plugin_id: str, button_id: Optional[str] = None) -> Dict[str, Any]:
-        if not self._started:
-            raise RuntimeError("插件运行时未启动")
-        supervisor = self._get_supervisor_for_plugin(plugin_id)
-        if supervisor is None:
-            raise RuntimeError("插件未运行")
-        return await supervisor.desktop_pet_buttons(plugin_id, button_id)
 
     async def inspect_plugin_config(
         self,

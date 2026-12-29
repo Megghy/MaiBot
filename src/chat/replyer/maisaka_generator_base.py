@@ -2,34 +2,20 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import asyncio
-import random
 import re
 import time
 
 from src.chat.message_receive.chat_manager import BotChatSession
 from src.chat.message_receive.message import SessionMessage
-from src.chat.utils.utils import get_chat_type_and_target_info, is_bot_self
 from src.common.data_models.llm_service_data_models import LLMGenerationOptions, LLMResponseResult
-from src.common.data_models.message_component_data_model import (
-    AtComponent,
-    EmojiComponent,
-    ImageComponent,
-    ReplyComponent,
-    TextComponent,
-    VoiceComponent,
-)
 from src.common.data_models.reply_generation_data_models import (
     GenerationMetrics,
     LLMCompletionResult,
     ReplyGenerationResult,
     build_reply_monitor_detail,
 )
-from src.common.i18n import get_locale
 from src.common.logger import get_logger
-from src.common.utils.math_utils import format_prompt_datetime
-from src.common.utils.utils_config import ChatConfigUtils
 from src.config.config import global_config
-from src.maisaka.context.message_id_alias import to_display_message_id
 from src.config.model_configs import ModelInfo
 from src.core.types import ActionInfo
 from src.llm_models.payload_content.context_item import (
@@ -46,19 +32,11 @@ from src.llm_models.payload_content.context_protocol import ContextProtocolMode
 from src.llm_models.payload_content.context_snapshot import (
     serialize_context_items_snapshot,
 )
-from src.maisaka.attention_drift import build_attention_drift_prompt_block
-from src.maisaka.context.message_adapter import parse_speaker_content
 from src.maisaka.context.messages import (
-    IMAGE_QUALITY_MAX_SIDE,
-    ContentContextMessage,
     LLMContextMessage,
-    ModelOutputContextMessage,
     SessionBackedMessage,
-    build_context_items_from_history_entry,
 )
-from src.maisaka.context.planner_messages import extract_quote_ids_from_message_sequence
 from src.maisaka.display.prompt_cli_renderer import PromptCLIVisualizer
-from src.maisaka.visual.message_limiter import limit_latest_images_in_messages
 from src.maisaka.visual.deferred_images import defer_context_image_encoding
 from src.maisaka.visual.mode_utils import resolve_enable_visual_planner
 from src.plugin_runtime.hook_payloads import deserialize_prompt_items, serialize_prompt_items
@@ -118,443 +96,11 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         return global_config.personality.reply_style
 
     @staticmethod
-    def _select_temporary_reply_style() -> str:
-        """按配置概率选择本次回复的一次性备用表达风格。"""
-        personality_config = global_config.personality
-        candidate_styles = [style.strip() for style in personality_config.multiple_reply_style if style.strip()]
-
-        if not candidate_styles:
-            return ""
-
-        probability = personality_config.multiple_probability
-        if probability <= 0:
-            return ""
-        if random.random() > probability:
-            return ""
-
-        return random.choice(candidate_styles)
-
-    @staticmethod
     def _normalize_content(content: str, limit: int = 500) -> str:
         normalized = " ".join((content or "").split())
         if len(normalized) > limit:
             return normalized[:limit] + "..."
         return normalized
-
-    @staticmethod
-    def _extract_visible_assistant_reply(message: ModelOutputContextMessage) -> str:
-        del message
-        return ""
-
-    def _extract_guided_bot_reply(self, message: SessionBackedMessage) -> str:
-        # 只能根据结构化来源字段判断是否为 bot 自身写回的历史消息，
-        # 不能依赖昵称/群名片等可控文本，避免误判和提示注入。
-        if message.source_kind != "guided_reply":
-            return ""
-
-        plain_text = message.processed_plain_text.strip()
-        _, body = parse_speaker_content(plain_text)
-        normalized_body = body.strip()
-        return self._normalize_content(normalized_body) if normalized_body else ""
-
-    def _build_target_message_block(self, reply_message: Optional[SessionMessage]) -> str:
-        if reply_message is None:
-            return ""
-
-        user_info = reply_message.message_info.user_info
-        sender_name = user_info.user_cardname or user_info.user_nickname or user_info.user_id
-        bot_name = global_config.bot.nickname.strip() or sender_name
-        target_message_id = to_display_message_id(reply_message.message_id) if reply_message.message_id else "未知"
-        # target_time = reply_message.timestamp.strftime("%Y-%m-%d %H:%M:%S")
-        quote_ids = extract_quote_ids_from_message_sequence(reply_message.raw_message)
-        target_content = self._normalize_content(self._build_target_message_content(reply_message), limit=300)
-        if not target_content:
-            target_content = "[无可见文本内容]"
-
-        if is_bot_self(reply_message.platform, user_info.user_id):
-            return "\n".join(
-                [
-                    f"你想要补充说明你自己（{bot_name}） 发送的 msg_id为 {target_message_id} 的消息，"
-                    "你可以在这条目标消息的基础上补充发言，不要把你自己的发言当成别人的发言。",
-                    f"- 你之前的发言内容：{target_content}",
-                ]
-            )
-
-        # target_lines = [
-        #     "【本次回复目标】",
-        #     f"- msg_id：{target_message_id}",
-        # ]
-        # if quote_ids:
-        #     target_lines.append(f"- quote={','.join(quote_ids)}")
-        # target_lines.extend(
-        #     [
-        #         f"- 时间：{target_time}",
-        #         f"- 用户名：{sender_name}",
-        #         f"- 发言内容：{target_content}",
-        #         "",
-        #         "你这次要回复的就是这条目标消息，请结合整段上下文理解，但不要把其他历史消息当成当前回复对象。",
-        #     ]
-        # )
-        # return "\n".join(target_lines)
-
-        target_lines = [
-            f"你想要回复的消息是 {sender_name} 发送的 msg_id为 {target_message_id} 的消息，你这次要回复的就是这条目标消息，不要把其他历史消息当成当前回复对象。",
-        ]
-        if quote_ids:
-            target_lines.append(f"- quote={','.join(to_display_message_id(quote_id) for quote_id in quote_ids)}")
-        target_lines.extend(
-            [
-                f"- 发言内容：{target_content}",
-            ]
-        )
-        return "\n".join(target_lines)
-
-    @staticmethod
-    def _render_target_at_component(component: AtComponent) -> str:
-        target_name = component.target_user_cardname or component.target_user_nickname or component.target_user_id
-        return f"@{target_name}".strip()
-
-    def _build_target_message_content(self, reply_message: SessionMessage) -> str:
-        rendered_parts: List[str] = []
-
-        for component in reply_message.raw_message.components:
-            if isinstance(component, TextComponent):
-                if component.text:
-                    rendered_parts.append(component.text)
-                continue
-
-            if isinstance(component, ReplyComponent):
-                continue
-
-            if isinstance(component, AtComponent):
-                rendered_at = self._render_target_at_component(component)
-                if rendered_at:
-                    rendered_parts.append(rendered_at)
-                continue
-
-            if isinstance(component, ImageComponent):
-                rendered_parts.append(component.content.strip() or "[图片，识别中.....]")
-                continue
-
-            if isinstance(component, EmojiComponent):
-                rendered_parts.append(component.content.strip() or "[表情包]")
-                continue
-
-            if isinstance(component, VoiceComponent):
-                rendered_parts.append(component.content.strip() or "[语音消息]")
-
-        normalized_content = " ".join(part.strip() for part in rendered_parts if part and part.strip()).strip()
-        if normalized_content:
-            return normalized_content
-        return (reply_message.processed_plain_text or "").strip()
-
-    @staticmethod
-    def _normalize_attachment_items(raw_value: Any) -> List[Any]:
-        """将 reply 附件参数统一为列表，供 prompt 提示渲染使用。"""
-
-        if raw_value is None or raw_value == "":
-            return []
-        if isinstance(raw_value, list):
-            return raw_value
-        if isinstance(raw_value, (str, dict)):
-            return [raw_value]
-        return []
-
-    @staticmethod
-    def _join_chinese_items(items: List[str]) -> str:
-        normalized_items = [item.strip() for item in items if item.strip()]
-        if not normalized_items:
-            return ""
-        if len(normalized_items) == 1:
-            return normalized_items[0]
-        if len(normalized_items) == 2:
-            return " 和 ".join(normalized_items)
-        return "、".join(normalized_items[:-1]) + " 和 " + normalized_items[-1]
-
-    @staticmethod
-    def _find_message_by_id(
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-        message_id: str,
-    ) -> Optional[SessionMessage]:
-        normalized_message_id = str(message_id or "").strip()
-        if not normalized_message_id:
-            return None
-        if reply_message is not None and str(reply_message.message_id or "").strip() == normalized_message_id:
-            return reply_message
-
-        for history_message in reversed(chat_history):
-            if not isinstance(history_message, SessionBackedMessage):
-                continue
-            if str(history_message.message_id or "").strip() != normalized_message_id:
-                continue
-            return history_message.original_message
-        return None
-
-    def _format_attachment_image_target(
-        self,
-        raw_attachment: Any,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-    ) -> str:
-        if isinstance(raw_attachment, dict):
-            media_index = str(raw_attachment.get("media_index") or "").strip()
-            message_id = str(
-                raw_attachment.get("msg_id") or raw_attachment.get("message_id") or raw_attachment.get("source") or ""
-            ).strip()
-            raw_index = raw_attachment.get("index", raw_attachment.get("image_index", 0))
-        else:
-            media_index = ""
-            message_id = str(raw_attachment or "").strip()
-            raw_index = 0
-
-        try:
-            image_index = int(raw_index or 0)
-        except (TypeError, ValueError):
-            image_index = 0
-
-        if media_index:
-            return f"工具返回媒体 {media_index} 中的第 {image_index + 1} 张图片"
-
-        target_message = self._find_message_by_id(chat_history, reply_message, message_id)
-        if target_message is None:
-            return f"msg_id={to_display_message_id(message_id)} 的第 {image_index + 1} 张图片"
-
-        user_info = target_message.message_info.user_info
-        sender_name = user_info.user_cardname or user_info.user_nickname or user_info.user_id
-        return f"{sender_name} 的消息 msg_id={to_display_message_id(message_id)} 中的第 {image_index + 1} 张图片"
-
-    def _format_attachment_at_target(
-        self,
-        raw_target: Any,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-    ) -> str:
-        if isinstance(raw_target, dict):
-            user_id = str(raw_target.get("user_id") or "").strip()
-            message_id = str(raw_target.get("msg_id") or raw_target.get("message_id") or "").strip()
-        else:
-            user_id = ""
-            message_id = str(raw_target or "").strip()
-
-        target_message = self._find_message_by_id(chat_history, reply_message, message_id)
-        if target_message is not None:
-            user_info = target_message.message_info.user_info
-            target_name = user_info.user_cardname or user_info.user_nickname or user_info.user_id
-            return f"@{target_name}".strip()
-        if user_id:
-            return f"@{user_id}"
-        return f"msg_id={to_display_message_id(message_id)} 的发送者"
-
-    def _build_reply_attachment_prompt(
-        self,
-        *,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-        reply_tool_args: Optional[Dict[str, Any]],
-    ) -> str:
-        """构建 replyer 正文之外的附件发送提示。"""
-
-        if not isinstance(reply_tool_args, dict):
-            return ""
-
-        lines: List[str] = []
-        image_targets = [
-            self._format_attachment_image_target(raw_attachment, chat_history, reply_message)
-            for raw_attachment in self._normalize_attachment_items(reply_tool_args.get("attach_pic"))
-        ]
-        if image_targets:
-            lines.append(
-                f"当前文字回复后还会另外发送图片{self._join_chinese_items(image_targets)}。"
-            )
-
-        raw_emoji = str(reply_tool_args.get("attach_emoji") or "").strip()
-        if raw_emoji:
-            lines.append(f"当前文字回复后还会单独发送已选中的第 {raw_emoji} 号表情包，无需在正文中输出序号。")
-
-        if not lines:
-            return ""
-        return self._load_prompt("reply_attachments", attachments="\n".join(lines))
-
-    @staticmethod
-    def _get_chat_prompt_for_chat(chat_id: str, is_group_chat: Optional[bool]) -> str:
-        """根据聊天流 ID 获取匹配的额外 prompt。"""
-        return ChatConfigUtils.get_chat_prompt_for_chat(chat_id, is_group_chat)
-
-    def _build_group_chat_attention_block(self, session_id: str) -> str:
-        """构建当前聊天场景下的额外注意事项块。"""
-        if not session_id:
-            return ""
-
-        try:
-            is_group_chat, _ = get_chat_type_and_target_info(session_id)
-        except Exception:
-            is_group_chat = None
-
-        prompt_lines: List[str] = []
-
-        if is_group_chat is True:
-            if group_chat_prompt := global_config.chat.reply_style.group_chat_prompt.strip():
-                prompt_lines.append(f"通用注意事项：\n{group_chat_prompt}")
-        elif is_group_chat is False:
-            if private_chat_prompt := global_config.chat.reply_style.private_chat_prompts.strip():
-                prompt_lines.append(f"通用注意事项：\n{private_chat_prompt}")
-
-        if chat_prompt := self._get_chat_prompt_for_chat(session_id, is_group_chat).strip():
-            prompt_lines.append(f"当前聊天额外注意事项：\n{chat_prompt}")
-
-        if not prompt_lines:
-            return ""
-
-        return "在该聊天中的注意事项：\n" + "\n\n".join(prompt_lines) + "\n"
-
-    @staticmethod
-    def _get_prompt_locale() -> str:
-        """获取当前 prompt 语言。"""
-
-        try:
-            return get_locale().lower()
-        except Exception:
-            return "zh-cn"
-
-    @staticmethod
-    def _build_replyer_output_instruction() -> str:
-        """构建 replyer 的最终输出格式说明。"""
-
-        locale = BaseMaisakaReplyGenerator._get_prompt_locale()
-        if locale.startswith("en"):
-            return (
-                "Please do not output any extra content (including unnecessary prefixes or suffixes, "
-                "colons, brackets, stickers, plain at, or @). Only output the message content itself."
-            )
-        if locale.startswith("ja"):
-            return (
-                "余計な内容（不要な前置きや後置き、コロン、括弧、スタンプ、通常の at や @ など）は出力せず、"
-                "発言内容だけを出力してください。"
-            )
-        return "请注意不要输出多余内容(包括不必要的前后缀，冒号，括号，表情包，@等 )，只输出发言内容就好。"
-
-    @staticmethod
-    def _replace_regex_capture_groups(reaction: str, match: re.Match[str]) -> str:
-        """将 reaction 中的 [name] 替换为正则命名捕获组的内容。"""
-        replaced_reaction = reaction
-        for group_name, group_value in match.groupdict().items():
-            replaced_reaction = replaced_reaction.replace(f"[{group_name}]", group_value or "")
-        return replaced_reaction
-
-    @staticmethod
-    def _build_text_from_message_sequence(message: SessionBackedMessage) -> str:
-        text_parts: List[str] = []
-        for component in message.raw_message.components:
-            if isinstance(component, TextComponent):
-                text_parts.append(component.text)
-                continue
-            if isinstance(component, AtComponent):
-                rendered_at = BaseMaisakaReplyGenerator._render_target_at_component(component)
-                if rendered_at:
-                    text_parts.append(rendered_at)
-                continue
-            if isinstance(component, ImageComponent) and component.content:
-                text_parts.append(component.content)
-                continue
-            if isinstance(component, EmojiComponent) and component.content:
-                text_parts.append(component.content)
-                continue
-            if isinstance(component, VoiceComponent) and component.content:
-                text_parts.append(component.content)
-
-        return " ".join(part.strip() for part in text_parts if part and part.strip()).strip()
-
-    def _extract_keyword_reaction_match_text(
-        self,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-    ) -> str:
-        if reply_message is not None:
-            return self._build_target_message_content(reply_message).strip()
-
-        for message in reversed(chat_history):
-            if not isinstance(message, SessionBackedMessage):
-                continue
-            if message.source_kind != "user":
-                continue
-            match_text = self._build_target_message_content(message.original_message).strip()
-            if not match_text:
-                match_text = (message.processed_plain_text or "").strip()
-            if match_text:
-                return match_text
-        return ""
-
-    def _build_keyword_reaction_prompt(
-        self,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-    ) -> str:
-        match_text = self._extract_keyword_reaction_match_text(chat_history, reply_message)
-        if not match_text:
-            return ""
-
-        matched_reactions: List[str] = []
-        keyword_reaction = global_config.keyword_reaction
-
-        for rule in keyword_reaction.keyword_rules:
-            keywords = [keyword.strip() for keyword in rule.keywords if keyword.strip()]
-            if keywords and any(keyword in match_text for keyword in keywords):
-                reaction = rule.reaction.strip()
-                if reaction:
-                    matched_reactions.append(reaction)
-
-        for rule in keyword_reaction.regex_rules:
-            reaction = rule.reaction.strip()
-            if not reaction:
-                continue
-            for pattern in rule.regex:
-                if not pattern.strip():
-                    continue
-                match = re.search(pattern, match_text)
-                if match is None:
-                    continue
-                matched_reactions.append(self._replace_regex_capture_groups(reaction, match))
-                break
-
-        if not matched_reactions:
-            return ""
-
-        reaction_lines = "\n".join(f"- {reaction}" for reaction in matched_reactions)
-        return f"【关键词反应】\n最新消息命中了预设反应规则，请在回复时优先参考以下要求：\n{reaction_lines}\n"
-
-    def _build_system_prompt(
-        self,
-        reply_message: Optional[SessionMessage],
-        reply_reason: str,
-        stream_id: Optional[str] = None,
-    ) -> str:
-        del reply_message
-        del reply_reason
-        session_id = self._resolve_session_id(stream_id)
-
-        try:
-            system_prompt = self._load_prompt(
-                "maisaka_replyer",
-                bot_name=global_config.bot.nickname,
-                group_chat_attention_block=self._build_group_chat_attention_block(session_id),
-                replyer_output_instruction=self._build_replyer_output_instruction(),
-                identity=self._build_personality_prompt(),
-                reply_style=self._select_reply_style(),
-            )
-        except Exception:
-            system_prompt = "你是一个友好的 AI 助手，请根据聊天记录自然回复。"
-
-        is_group_chat, _ = get_chat_type_and_target_info(session_id)
-        if attention_drift := build_attention_drift_prompt_block(is_group_chat):
-            system_prompt += f"\n\n{attention_drift}"
-        return system_prompt
-
-    def _build_reply_instruction(self) -> str:
-        return (
-            "请自然地回复。不要输出多余说明、括号、@ 或额外标记，"
-            "只输出实际要发言的内容。"
-        )
 
     @staticmethod
     def _build_reply_reference_message(reply_reason: str, reply_reference: str) -> str:
@@ -564,101 +110,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         if normalized_reference:
             return normalized_reference
         return reply_reason.strip()
-
-    def _build_final_user_message(
-        self,
-        chat_history: List[LLMContextMessage],
-        reply_message: Optional[SessionMessage],
-        reply_requirements: str = "",
-        keywords_reaction_prompt: str = "",
-        reply_tool_args: Optional[Dict[str, Any]] = None,
-    ) -> str:
-        sections: List[str] = [f"当前时间：{format_prompt_datetime()}"]
-        target_message_block = self._build_target_message_block(reply_message)
-        if target_message_block:
-            sections.append(target_message_block)
-        duplicate_target_reply_reminder = str(
-            (reply_tool_args or {}).get(DUPLICATE_TARGET_REPLY_REMINDER_ARG) or ""
-        ).strip()
-        if duplicate_target_reply_reminder:
-            sections.append(duplicate_target_reply_reminder)
-        if reply_requirements.strip():
-            sections.append(reply_requirements.strip())
-        if keywords_reaction_prompt.strip():
-            sections.append(keywords_reaction_prompt.strip())
-        attachment_prompt = self._build_reply_attachment_prompt(
-            chat_history=chat_history,
-            reply_message=reply_message,
-            reply_tool_args=reply_tool_args,
-        )
-        if attachment_prompt.strip():
-            sections.append("【额外发送内容参考】\n" + attachment_prompt.strip())
-        sections.append(self._build_reply_instruction())
-        return "\n\n".join(sections)
-
-    @staticmethod
-    def _build_temporary_reply_style_message(reply_style: str) -> str:
-        normalized_reply_style = reply_style.strip()
-        if not normalized_reply_style:
-            return ""
-        return f"你的说话风格可以尝试：\n{normalized_reply_style}"
-
-    @staticmethod
-    def _build_requested_reply_style_message(reply_style: str) -> str:
-        """根据 reply 工具参数构建本次回复的篇幅要求。"""
-
-        style_messages = {
-            "简短表达": "请简短的回复，允许句子残缺，奇怪表达，倒装，省略，符合口语习惯，符合省力随意回复习惯",
-            "正常回复": "",
-            "长回复": "可以针对问题做出较为详细的评论和说明",
-        }
-        normalized_reply_style = reply_style.strip()
-        if not normalized_reply_style:
-            return ""
-        if normalized_reply_style not in style_messages:
-            logger.warning(f"reply 工具返回了未知的回复风格 {normalized_reply_style!r}，按默认「正常回复」处理")
-            return style_messages["正常回复"]
-        return style_messages[normalized_reply_style]
-
-    def _build_history_messages(
-        self,
-        chat_history: List[LLMContextMessage],
-        enable_visual_message: bool,
-    ) -> List[ContextItem]:
-        items: List[ContextItem] = []
-
-        for message in chat_history:
-            if self._is_replyer_filtered_history_message(message):
-                continue
-
-            if isinstance(message, ContentContextMessage):
-                guided_reply = self._extract_guided_bot_reply(message) if isinstance(message, SessionBackedMessage) else ""
-                if guided_reply:
-                    items.append(
-                        ContextItemBuilder().set_role(RoleType.Assistant).add_text_content(guided_reply).build()
-                    )
-                    continue
-
-                context_items = build_context_items_from_history_entry(
-                    message,
-                    enable_visual_message=enable_visual_message,
-                    limit_emoji_size=True,
-                    max_image_side=IMAGE_QUALITY_MAX_SIDE[global_config.visual.image_quality],
-                )
-                items.extend(context_items)
-                continue
-
-            if isinstance(message, ModelOutputContextMessage):
-                visible_reply = self._extract_visible_assistant_reply(message)
-                if visible_reply:
-                    items.append(
-                        ContextItemBuilder().set_role(RoleType.Assistant).add_text_content(visible_reply).build()
-                    )
-
-        return items
-
-    def _uses_retro_prompt(self, reply_tool_args: Optional[Dict[str, Any]] = None) -> bool:
-        return global_config.debug.replyer_retro_prompt or bool((reply_tool_args or {}).get("_unified_tool_mode"))
 
     @staticmethod
     def _detect_leaked_thought_reason(response_text: str) -> str:
@@ -686,73 +137,16 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
         reply_tool_args: Optional[Dict[str, Any]] = None,
         think_level: int = 1,
     ) -> List[ContextItem]:
-        # 复古模式将人设与注意事项放在首条 system 消息，其余模板作为一条 user 消息发送
-        if self._uses_retro_prompt(reply_tool_args):
-            return self._build_retro_request_messages(
-                chat_history=chat_history,
-                reply_message=reply_message,
-                reply_reason=reply_reason,
-                reply_requirements=reply_requirements,
-                stream_id=stream_id,
-                think_level=think_level,
-                reply_tool_args=reply_tool_args,
-                enable_visual_message=enable_visual_message,
-            )
-
-        items: List[ContextItem] = []
-        keywords_reaction_prompt = self._build_keyword_reaction_prompt(
+        return self._build_retro_request_messages(
             chat_history=chat_history,
-            reply_message=reply_message,
-        )
-        system_prompt = self._build_system_prompt(
             reply_message=reply_message,
             reply_reason=reply_reason,
-            stream_id=stream_id,
-        )
-        final_user_message = self._build_final_user_message(
-            chat_history=chat_history,
-            reply_message=reply_message,
             reply_requirements=reply_requirements,
-            keywords_reaction_prompt=keywords_reaction_prompt,
+            stream_id=stream_id,
+            think_level=think_level,
             reply_tool_args=reply_tool_args,
+            enable_visual_message=enable_visual_message,
         )
-        temporary_reply_style_message = self._build_temporary_reply_style_message(self._select_temporary_reply_style())
-        reply_reference_message = self._build_reply_reference_message(
-            reply_reason,
-            str((reply_tool_args or {}).get("reply_reference") or ""),
-        )
-        requested_reply_style_message = self._build_requested_reply_style_message(
-            str((reply_tool_args or {}).get("reply_style") or "")
-        )
-
-        items.append(ContextItemBuilder().set_role(RoleType.System).add_text_content(system_prompt).build())
-        items.extend(self._build_history_messages(chat_history, enable_visual_message))
-        extra_context_text = "\n\n".join(
-            text
-            for key in ("_extra_info_block", "_tool_facts_block")
-            if (text := str((reply_tool_args or {}).get(key) or "").strip())
-        )
-        if extra_context_text:
-            items.append(
-                ContextItemBuilder().set_role(RoleType.User).add_text_content(extra_context_text).build()
-            )
-        if temporary_reply_style_message:
-            items.append(
-                ContextItemBuilder().set_role(RoleType.User).add_text_content(temporary_reply_style_message).build()
-            )
-        if reply_reference_message:
-            items.append(ContextItemBuilder().set_role(RoleType.User).add_text_content(reply_reference_message).build())
-        items.append(ContextItemBuilder().set_role(RoleType.User).add_text_content(final_user_message).build())
-        if requested_reply_style_message:
-            items.append(
-                ContextItemBuilder().set_role(RoleType.User).add_text_content(requested_reply_style_message).build()
-            )
-        if enable_visual_message:
-            return limit_latest_images_in_messages(
-                items,
-                max_image_num=global_config.visual.max_image_num,
-            )
-        return items
 
     async def _invoke_before_model_request_hook(
         self,
@@ -1043,10 +437,6 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
 
         while True:
             try:
-                from src.common.runtime_loop import run_on_main_loop
-                from src.desktop_pet.service import desktop_pet_service
-
-                await run_on_main_loop(desktop_pet_service.notify_thinking(preview_chat_id))
                 before_request_result = await self._get_runtime_manager().invoke_hook(
                     "maisaka.replyer.before_request",
                     session_id=preview_chat_id,
@@ -1384,8 +774,7 @@ class BaseMaisakaReplyGenerator(RetroReplyPromptMixin):
                 retry_reason = "；".join(filter(None, (retry_reason, leaked_thought_reason)))
             # 复古回复偶尔会脱离话题询问句号；每次生成流程仅为这两种句式重生成一次。
             if (
-                self._uses_retro_prompt(active_reply_tool_args)
-                and not retro_period_regeneration_requested
+                not retro_period_regeneration_requested
                 and any(phrase in response_text for phrase in ("发个句号", "一个句号"))
                 and retry_count < REPLYER_MAX_HOOK_RETRIES
             ):

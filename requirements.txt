@@ -1,6 +1,4 @@
-ahocorasick-rs>=1.0.3
 aiohttp>=3.14.3
-Babel>=2.17.0
 certifi
 colorama>=0.4.6
 cryptography>=50.0.0
@@ -11,23 +9,15 @@ idna>=3.15
 jieba>=0.42.1
 json-repair>=0.60.1,<0.61
 jsonschema>=4.26.0,<5
-maibot-dashboard==1.9.13
 maibot-plugin-sdk>=2.20.0
 maim-message==0.6.8
-mcp>=1.28.1,<2
 msgpack>=1.2.1
 numpy>=2.2.6
 openai>=1.95.0
 packaging>=24
 pillow>=12.3.0
-playwright==1.58.0
-prompt-toolkit>=3.0.52
 pyasn1>=0.6.4
-pydantic-settings>=2.14.2
 pydantic>=2.11.7
-pyjwt>=2.13.0
-pypinyin>=0.54.0
-pywebview>=6.2,<7; sys_platform == 'win32'
 python-multipart>=0.0.31
 rapidfuzz
 rich>=14.0.0

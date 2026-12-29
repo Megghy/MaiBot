@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from math import ceil
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
+from typing import Any, Dict, List, Literal, Optional, Sequence
 import asyncio
 import json
 import time
@@ -25,11 +25,7 @@ from src.common.logger import get_logger
 from src.common.message_repository import find_messages
 from src.common.utils.utils_config import ChatConfigUtils
 from src.config.config import global_config, model_config
-from src.agent.provider import AgentToolProvider
-from src.computer.provider import ComputerToolProvider
 from src.files.provider import FileToolProvider
-from src.desktop_pet.chat_tools import ChatSessionToolProvider
-from src.desktop_pet.todo_tools import TodoToolProvider
 from src.core.tooling import ToolRegistry, ToolSpec
 from src.maisaka.quote import ReplyQuoteContext, ReplyQuoteCounter
 from src.llm_models.payload_content.resp_format import RespFormat
@@ -50,22 +46,18 @@ from src.maisaka.context.messages import (
 )
 from src.maisaka.display.runtime_mixin import MaisakaRuntimeDisplayMixin
 from src.maisaka.display.stage_status_board import remove_stage_status, update_stage_status
-from src.maisaka.focus import focus_mode_manager
 from src.maisaka.monitor.events import (
     emit_message_ingested,
     emit_message_sent,
     emit_message_updated,
     emit_session_start,
-    emit_subagent_finished,
 )
 from src.maisaka.monitor.message_payload import (
     build_monitor_message_content,
     build_monitor_message_media,
     build_monitor_reply_preview,
 )
-from src.maisaka.turn_trigger import IdleBackoffController, MessageTurnScheduler
-from src.mcp_module.provider import MCPToolProvider
-from src.mcp_module.service import get_mcp_service
+from src.maisaka.turn_trigger import MessageTurnScheduler
 from src.web_search.provider import WebSearchToolProvider
 from src.web_search.config import resolve_web_search_config
 from src.web_search.service import WebSearchService
@@ -73,10 +65,6 @@ from src.plugin_runtime.tool_provider import PluginToolProvider
 
 from .chat_loop_service import ChatResponse, MaisakaChatLoopService
 from .reasoning_engine import MaisakaReasoningEngine
-from .subagent_tasks import SubAgentTask, SubAgentTaskManager, format_tool_usage
-
-if TYPE_CHECKING:
-    from .focus.group_runtime import FocusGroupRuntime
 
 logger = get_logger("maisaka_runtime")
 
@@ -125,8 +113,6 @@ class PlannerInterruptController:
 class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
     """会话级别的 Maisaka 运行时。"""
 
-    _focus_group: Optional["FocusGroupRuntime"] = None
-
     _STATE_RUNNING: Literal["running"] = "running"
     _STATE_WAIT: Literal["wait"] = "wait"
     _STATE_STOP: Literal["stop"] = "stop"
@@ -154,9 +140,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._internal_turn_queue: asyncio.Queue[Literal["message", "timeout", "proactive", "decision"]] = asyncio.Queue()
         self._proactive_trigger_message: Optional[SessionMessage] = None
         self._proactive_logical_turn_id: Optional[str] = None
-        self._subagent_tasks = SubAgentTaskManager()
-        # Focus 成员保留自己的聊天服务，前台 Planner 只在所属共享组中运行。
-        self._focus_group: Optional[FocusGroupRuntime] = None
         self._message_ingest_lock = asyncio.Lock()
 
         self._current_cycle_detail: Optional[CycleDetail] = None
@@ -185,7 +168,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
         self._reasoning_engine = MaisakaReasoningEngine(self)
         self._message_turn_scheduler = MessageTurnScheduler(self)
-        self._idle_backoff = IdleBackoffController(self)
         self._forced_turn_enabled = False
         self._forced_turn_message_id = ""
         self._forced_turn_reason = ""
@@ -253,13 +235,8 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
             self._ensure_background_tasks_running()
             return
 
-        if global_config.mcp.enable:
-            await self._init_mcp()
-
         await self._restore_recent_context_from_db()
         self._running = True
-        if self._is_focus_mode_active_for_current_chat():
-            await focus_mode_manager.attach(self)
         self._ensure_background_tasks_running()
         self._schedule_message_turn()
         self._update_stage_status("空闲", "等待消息触发")
@@ -532,16 +509,12 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
             return
 
         self._running = False
-        # 先向普通推理循环发出取消，再等待 Focus、学习器或子代理的清理。
-        # 否则后台服务退出期间仍可能继续规划和调用即将销毁的插件。
         if self._internal_loop_task is not None:
             self._internal_loop_task.cancel()
-        await focus_mode_manager.detach(self)
         self._fixed_message_debouncer.consume()
         self._mark_message_turn_unscheduled()
         self._cancel_deferred_message_turn_task()
         self._cancel_wait_timeout_task()
-        await self._stop_background_subagents()
         while not self._internal_turn_queue.empty():
             _ = self._internal_turn_queue.get_nowait()
 
@@ -581,7 +554,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
             user_info = message.message_info.user_info
             speaker_name = user_info.user_cardname or user_info.user_nickname or user_info.user_id
-            include_chat_id = self._is_focus_mode_active_for_current_chat()
             planner_prefix = build_planner_prefix(
                 timestamp=message.timestamp,
                 user_name=speaker_name,
@@ -590,7 +562,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
                 chat_id=message.session_id,
                 quote_ids=extract_quote_ids_from_message_sequence(message.raw_message),
                 include_message_id=not message.is_notify and bool(message.message_id),
-                include_chat_id=include_chat_id,
+                include_chat_id=False,
                 is_self_message=source_kind == "guided_reply",
             )
             history_message = SessionBackedMessage.from_session_message(
@@ -603,8 +575,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
                 source_kind=source_kind,
             )
             self._chat_history.append(history_message)
-            if self._focus_group is not None:
-                self._focus_group.record_sent_message(self, history_message)
             self._quote_counter.record(message)
             self._schedule_sent_image_recognition(message)
             self._emit_monitor_message_sent(
@@ -737,64 +707,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self._queue_proactive_turn(self._build_proactive_trigger_message(task_id))
         return {"task_id": task_id, "queued": True}
 
-    async def _stop_background_subagents(self) -> None:
-        """运行时停止时终止全部后台子代理，并让观察页知道它们已被终止。"""
-
-        running_tasks = [task for task in self._subagent_tasks.list_tasks() if task.status == "running"]
-        await self._subagent_tasks.cancel_all()
-        for task in running_tasks:
-            await emit_subagent_finished(
-                session_id=self.session_id,
-                task_id=task.task_id,
-                status="stopped",
-                conclusion="",
-                error_message="",
-                tool_usage=task.tool_usage,
-                duration_ms=task.elapsed_seconds * 1000,
-            )
-
-    def deliver_subagent_result(self, task: SubAgentTask) -> None:
-        """后台子代理结束时，把结论作为一条新的 user 消息追加到上下文末尾并唤醒 Planner。
-
-        结论只追加在历史末尾，不回填到当初调用 subagent 的位置，已经发送过的上下文前缀保持不变。
-        """
-
-        if not self._running:
-            return
-
-        # 任务说明是 Planner 自己写的，这里只带一段摘要帮它对上是哪个任务
-        task_preview = task.description.replace("\n", " ")
-        if len(task_preview) > 200:
-            task_preview = f"{task_preview[:200]}…"
-        detail_lines = [
-            f'<subagent_result id="{task.task_id}" status="{task.status}">',
-            f"你派发的子代理任务已结束。任务：{task_preview}",
-            f"工具使用：{format_tool_usage(task.tool_usage)}",
-        ]
-        if task.status == "completed":
-            detail_lines.append(f"结论：\n{task.conclusion}")
-        else:
-            detail_lines.append(f"子代理没有完成任务：{task.error_message}")
-        detail_lines.extend(
-            [
-                "请结合当前聊天自行决定是否使用这个结论，以及是否需要回复。",
-                "</subagent_result>",
-            ]
-        )
-        visible_text = "\n".join(detail_lines)
-        self._chat_history.append(
-            InternalContextMessage(
-                raw_message=MessageSequence([TextComponent(visible_text)]),
-                visible_text=visible_text,
-                timestamp=datetime.now(),
-                message_id=task.task_id,
-                source_kind="subagent_result",
-            )
-        )
-        self._arm_forced_turn_state(message_id=task.task_id, reason="子代理任务结束")
-        self._queue_proactive_turn(self._build_proactive_trigger_message(task.task_id, "子代理任务结束"))
-        logger.info(f"{self.log_prefix} 后台子代理任务结束并已送回结论: task_id={task.task_id} status={task.status}")
-
     def _build_proactive_trigger_message(self, task_id: str, description: str = "插件主动聊天任务") -> SessionMessage:
         """构造主动任务触发消息，不写入消息数据库。"""
 
@@ -822,10 +734,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         logical_turn_id: str | None = None,
     ) -> None:
         """设置主动触发消息，并投递 proactive 内部循环。"""
-        if self._focus_group is not None:
-            self._focus_group.register_proactive(self, trigger_message)
-            return
-
         self._proactive_trigger_message = trigger_message
         self._proactive_logical_turn_id = logical_turn_id
         self._resume_from_wait_for_proactive_trigger()
@@ -1012,16 +920,13 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
     async def register_message(self, message: SessionMessage) -> None:
         """缓存一条新消息并唤醒主循环。"""
-        await focus_mode_manager.reconcile(self)
         async with self._message_ingest_lock:
             if not self._running:
                 raise RuntimeError(f"聊天运行时已停止，不能接收入站消息：{self.session_id}")
             await self._register_message(message)
 
     async def _register_message(self, message: SessionMessage) -> None:
-        """按聊天串行登记，避免媒体构建期间同一条消息重复进入共享上下文。"""
-        if self._focus_group is not None and self._focus_group.has_message(self.session_id, message.message_id):
-            return
+        """按聊天串行登记入站消息。"""
         if self._running:
             self._ensure_background_tasks_running()
         if message.received_at is None:
@@ -1035,20 +940,9 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         self.message_cache.append(message)
         self._emit_monitor_message_ingested(message)
         self._prune_processed_message_cache()
-        if self._focus_group is not None:
-            history_message = await self._reasoning_engine._build_history_message(message)
-            if history_message is not None:
-                self._chat_history.append(history_message)
-            await self._focus_group.register_message(self, message, history_message)
-            return
         self._request_planner_interrupt_for_message(message)
         if self._running:
             self._schedule_message_turn()
-
-    def _is_focus_mode_active_for_current_chat(self) -> bool:
-        return focus_mode_manager.is_enabled_for_session(
-            self.session_id, is_group_chat=self.chat_stream.is_group_session
-        )
 
     def _request_planner_interrupt_for_message(self, message: SessionMessage) -> None:
         """快速反应模式下，用新消息打断运行中的 Planner。"""
@@ -1076,8 +970,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         if not self.chat_stream.is_group_session:
             # 私聊只使用暂停开关，忽略旧频率、动态频率规则与插件频率倍率。
             return ChatConfigUtils.get_talk_value(self.session_id, is_group_chat=False)
-        if self._is_focus_mode_active_for_current_chat():
-            return 1.0
 
         base_talk_value = self._get_base_reply_frequency()
         if base_talk_value <= 0 or self._talk_frequency_adjust <= 0:
@@ -1230,7 +1122,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
         trigger_reason = "@消息" if is_at else "提及消息" if is_mentioned else "触发消息"
         was_armed = self._arm_forced_turn_state(message_id=message.message_id, reason=trigger_reason)
-        self._idle_backoff.reset()
 
         if was_armed:
             logger.info(
@@ -1333,7 +1224,7 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
     def _ensure_background_tasks_running(self) -> None:
         """确保后台任务仍在运行，若崩溃则自动拉起。"""
-        if not self._running or self._focus_group is not None:
+        if not self._running:
             return
 
         if self._internal_loop_task is None or self._internal_loop_task.done():
@@ -1359,17 +1250,12 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         )
         self._tool_registry.register_provider(
             WebSearchToolProvider(
-                WebSearchService(get_mcp_service()),
+                WebSearchService(),
                 lambda: resolve_web_search_config(model_config.web, model_config.model_task_config.web_search),
             )
         )
         self._tool_registry.register_provider(PluginToolProvider())
-        self._tool_registry.register_provider(AgentToolProvider())
-        self._tool_registry.register_provider(ChatSessionToolProvider())
-        self._tool_registry.register_provider(TodoToolProvider())
-        self._tool_registry.register_provider(ComputerToolProvider())
         self._tool_registry.register_provider(FileToolProvider())
-        self._tool_registry.register_provider(MCPToolProvider(get_mcp_service()))
         self._chat_loop_service.set_tool_registry(self._tool_registry)
 
     async def run_sub_agent(
@@ -1644,8 +1530,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
 
     def _schedule_message_turn(self) -> None:
         """为当前待处理消息安排一次内部 turn。"""
-        if self._focus_group is not None:
-            return
         self._message_turn_scheduler.schedule_message_turn()
 
     def _collect_pending_messages(self) -> list[SessionMessage]:
@@ -1859,17 +1743,6 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         if self._pending_wait_tool_call_id is None:
             return set()
         return {self._pending_wait_tool_call_id}
-
-    async def _init_mcp(self) -> None:
-        """初始化 MCP 工具并注册到统一工具层。"""
-        mcp_service = get_mcp_service()
-        await mcp_service.ensure_initialized(global_config.mcp)
-        mcp_tool_specs = await mcp_service.list_tools()
-        if not mcp_tool_specs:
-            logger.debug(f"{self.log_prefix} 当前没有可供使用的 MCP 工具")
-            return
-
-        logger.info(f"{self.log_prefix} 已挂载 {len(mcp_tool_specs)} 个共享 MCP 工具")
 
     def _build_runtime_user_info(self) -> UserInfo:
         if self.chat_stream.user_id:

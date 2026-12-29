@@ -121,20 +121,12 @@ export function EmojiBrowser({
                 },
               ]}
             />
-            {stats?.collecting_enabled != null && (
-              <StatusIndicator
-                status={stats.collecting_enabled ? 'on' : 'off'}
-                title="是否自动收集聊天中的表情包"
-              >
-                {stats.collecting_enabled ? '收集中' : '收集已关闭'}
-              </StatusIndicator>
-            )}
             {stats && (
               <StatusIndicator
                 status={stats.adopted > 0 ? 'on' : 'off'}
-                title="已注册表情可供麦麦选用"
+                title="已注册表情可供发送"
               >
-                {stats.adopted > 0 ? '有可用表情' : '暂无可用表情'}
+                {stats.adopted > 0 ? '可用' : '暂无可用'}
               </StatusIndicator>
             )}
           </>

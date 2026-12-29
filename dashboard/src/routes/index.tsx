@@ -1,11 +1,23 @@
 import type { CSSProperties } from 'react'
 import { Link } from '@tanstack/react-router'
-import { AlertCircle, ArrowRight, ExternalLink, Pencil, RefreshCw, Settings } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowRight,
+  Clock,
+  Cpu,
+  HardDrive,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
+import { MobilePageHeader } from '@/components/layout/MobilePageHeader'
 import { RestartOverlay } from '@/components/restart-overlay'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,7 +28,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -24,29 +35,20 @@ import {
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Skeleton } from '@/components/ui/skeleton'
 import { ThinkingIllustration } from '@/components/ui/thinking-illustration'
-import { MobilePageHeader } from '@/components/layout/MobilePageHeader'
-import type { NewsItem } from '@/lib/news-api'
+import type { BotPlatformAccount } from '@/lib/bot-accounts-api'
 import { RestartProvider, useRestart } from '@/lib/restart-context'
-import { ThemeProviderContext } from '@/lib/theme-context'
-import { openUpdateNotice } from '@/lib/update-notice-events'
 import { cn } from '@/lib/utils'
 import { APP_VERSION } from '@/lib/version'
 
+import { useBotAccounts } from './home/hooks/useBotAccounts'
 import { useBotStatus } from './home/hooks/useBotStatus'
 import { useDashboardData } from './home/hooks/useDashboardData'
 import { useFeatureStatus } from './home/hooks/useFeatureStatus'
 import { useLocalCacheMetrics } from './home/hooks/useLocalCacheMetrics'
-import { useMaibotVersion } from './home/hooks/useMaibotVersion'
-import { HitokotoEditorDialog } from './home/HitokotoEditorDialog'
-import { HomeCardManager, type HomeCardDefinition } from './home/HomeCardManager'
-import { NewsCard, NewsDialog } from './home/NewsCard'
-import { useNews } from './home/hooks/useNews'
-import { useNewsReadState } from './home/hooks/useNewsReadState'
-import { NewsStrip } from './home/NewsStrip'
 import { usePluginHomeCards } from './home/hooks/usePluginHomeCards'
 import { useQuickShortcuts } from './home/hooks/useQuickShortcuts'
+import { HomeCardManager, type HomeCardDefinition } from './home/HomeCardManager'
 import {
   CostTrendCard,
   DailyStatisticsCard,
@@ -59,22 +61,36 @@ import {
 } from './home/StatisticsCards'
 import type { BotStatus, TimeSeriesData } from './home/types'
 
-const BotRuntimeContext = createContext<{ botStatus: BotStatus | null; isBotStatusLoading: boolean }>({
+const BotRuntimeContext = createContext<{
+  botStatus: BotStatus | null
+  isBotStatusLoading: boolean
+  refreshBotStatus: () => void
+}>({
   botStatus: null,
   isBotStatusLoading: true,
+  refreshBotStatus: () => {},
 })
 
-// 运行状态单独订阅；轮询只更新状态卡，版本变化才通知首页其余部分。
-// 主导出组件：包装 RestartProvider
 export function IndexPage() {
-  return <RestartProvider><HomeRuntime /></RestartProvider>
+  return (
+    <RestartProvider>
+      <HomeRuntime />
+    </RestartProvider>
+  )
 }
 
-// 轮询必须在 RestartProvider 内部，避免同时重建重启上下文、唤醒首页订阅者。
 function HomeRuntime() {
   const { botStatus, isBotStatusLoading, fetchBotStatus } = useBotStatus()
-  useEffect(() => { void fetchBotStatus(true) }, [fetchBotStatus])
-  const runtime = useMemo(() => ({ botStatus, isBotStatusLoading }), [botStatus, isBotStatusLoading])
+  useEffect(() => {
+    void fetchBotStatus(true)
+  }, [fetchBotStatus])
+  const refreshBotStatus = useCallback(() => {
+    void fetchBotStatus(true)
+  }, [fetchBotStatus])
+  const runtime = useMemo(
+    () => ({ botStatus, isBotStatusLoading, refreshBotStatus }),
+    [botStatus, isBotStatusLoading, refreshBotStatus]
+  )
   return (
     <BotRuntimeContext.Provider value={runtime}>
       <IndexPageContent botVersion={botStatus?.version} />
@@ -82,7 +98,6 @@ function HomeRuntime() {
   )
 }
 
-// 内部实现组件
 type BotRuntimeState = 'loading' | 'running' | 'stopped' | 'unknown'
 
 function BotActivityOrbit({ state }: { state: BotRuntimeState }) {
@@ -91,7 +106,7 @@ function BotActivityOrbit({ state }: { state: BotRuntimeState }) {
       aria-hidden="true"
       data-maibot-activity-orbit="true"
       data-state={state}
-      className="relative h-[72px] w-[72px] shrink-0"
+      className="relative h-[68px] w-[68px] shrink-0"
     >
       <span />
       <span />
@@ -131,6 +146,16 @@ function FeatureStatusLight({
   )
 }
 
+function formatDuration(seconds: number): string {
+  const totalMinutes = Math.max(0, Math.floor(seconds / 60))
+  const days = Math.floor(totalMinutes / 1440)
+  const hours = Math.floor((totalMinutes % 1440) / 60)
+  const minutes = totalMinutes % 60
+  if (days > 0) return `${days}d ${hours}h ${minutes}m`
+  if (hours > 0) return `${hours}h ${minutes}m`
+  return `${minutes}m`
+}
+
 function BotStatusFlipCard({
   memoryEnabled,
   onlineData,
@@ -146,16 +171,22 @@ function BotStatusFlipCard({
   const [isFlipping, setIsFlipping] = useState(false)
   const { botStatus, isBotStatusLoading } = useContext(BotRuntimeContext)
   const botRuntimeState: BotRuntimeState =
-    isBotStatusLoading && !botStatus ? 'loading'
-      : botStatus?.running === true ? 'running' : botStatus ? 'stopped' : 'unknown'
+    isBotStatusLoading && !botStatus
+      ? 'loading'
+      : botStatus?.running === true
+        ? 'running'
+        : botStatus
+          ? 'stopped'
+          : 'unknown'
   const botRuntimeLabel = t(`home.botStatus.${botRuntimeState}`)
-  const uptime = botStatus ? t('home.botStatus.uptime', {
-    time: t('home.time.hoursMinutes', {
-      hours: Math.floor(botStatus.uptime / 3600),
-      minutes: Math.floor((botStatus.uptime % 3600) / 60),
-    }),
-  }) : null
-  // 状态轮询不改变在线曲线的数据引用，避免重新启动图表动画。
+  const uptime = botStatus
+    ? t('home.botStatus.uptime', {
+        time: t('home.time.hoursMinutes', {
+          hours: Math.floor(botStatus.uptime / 3600),
+          minutes: Math.floor((botStatus.uptime % 3600) / 60),
+        }),
+      })
+    : null
   const recentOnlineData = useMemo(() => onlineData.slice(-24), [onlineData])
   const recentOnlineSeconds = recentOnlineData.reduce(
     (total, item) => total + item.online_seconds,
@@ -208,52 +239,50 @@ function BotStatusFlipCard({
             <CardContent
               data-home-titleless-content="true"
               data-maibot-status-card-content="true"
-              className="p-3 sm:p-3"
+              className="flex h-full flex-col justify-between p-3.5"
             >
-              <div className="space-y-2">
-                <div data-maibot-runtime-status="true" className="flex items-center gap-2.5">
-                  <BotActivityOrbit state={botRuntimeState} />
-                  <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
-                    <div
-                      data-maibot-runtime-label="true"
-                      className={cn(
-                        'min-w-0 text-[32px] leading-none font-black tracking-[-0.05em] whitespace-nowrap',
-                        botRuntimeState === 'running' && 'text-primary',
-                        botRuntimeState === 'stopped' && 'text-destructive',
-                        botRuntimeState !== 'running' &&
-                          botRuntimeState !== 'stopped' &&
-                          'text-muted-foreground'
-                      )}
-                    >
-                      {botRuntimeLabel}
-                    </div>
-                    {uptime && (
-                      <div
-                        data-maibot-runtime-uptime="true"
-                        className="text-muted-foreground shrink-0 text-left text-xs font-bold tracking-tight whitespace-nowrap tabular-nums"
-                      >
-                        {uptime}
-                      </div>
+              <div data-maibot-runtime-status="true" className="flex items-center gap-2.5">
+                <BotActivityOrbit state={botRuntimeState} />
+                <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+                  <div
+                    data-maibot-runtime-label="true"
+                    className={cn(
+                      'min-w-0 text-[30px] leading-none font-black tracking-[-0.04em] whitespace-nowrap',
+                      botRuntimeState === 'running' && 'text-primary',
+                      botRuntimeState === 'stopped' && 'text-destructive',
+                      botRuntimeState !== 'running' &&
+                        botRuntimeState !== 'stopped' &&
+                        'text-muted-foreground'
                     )}
+                  >
+                    {botRuntimeLabel}
                   </div>
+                  {uptime && (
+                    <div
+                      data-maibot-runtime-uptime="true"
+                      className="text-muted-foreground shrink-0 text-left text-xs font-semibold tracking-tight whitespace-nowrap tabular-nums"
+                    >
+                      {uptime}
+                    </div>
+                  )}
                 </div>
-                <div
-                  data-maibot-feature-lights="true"
-                  className="grid grid-cols-2 gap-2 border-t pt-2"
-                >
-                  <FeatureStatusLight
-                    disabledLabel={t('home.botStatus.disabled')}
-                    enabled={visualEnabled}
-                    enabledLabel={t('home.botStatus.enabled')}
-                    label={t('home.botStatus.visualEnabled')}
-                  />
-                  <FeatureStatusLight
-                    disabledLabel={t('home.botStatus.disabled')}
-                    enabled={memoryEnabled}
-                    enabledLabel={t('home.botStatus.enabled')}
-                    label={t('home.botStatus.memoryEnabled')}
-                  />
-                </div>
+              </div>
+              <div
+                data-maibot-feature-lights="true"
+                className="grid grid-cols-2 gap-2 border-t pt-2.5"
+              >
+                <FeatureStatusLight
+                  disabledLabel={t('home.botStatus.disabled')}
+                  enabled={visualEnabled}
+                  enabledLabel={t('home.botStatus.enabled')}
+                  label={t('home.botStatus.visualEnabled')}
+                />
+                <FeatureStatusLight
+                  disabledLabel={t('home.botStatus.disabled')}
+                  enabled={memoryEnabled}
+                  enabledLabel={t('home.botStatus.enabled')}
+                  label={t('home.botStatus.memoryEnabled')}
+                />
               </div>
             </CardContent>
           </Card>
@@ -286,15 +315,17 @@ function BotStatusFlipCard({
                 aria-label={t('home.botStatus.recentOnlineChart')}
                 className="mt-1 min-h-0 flex-1"
               >
-                <ResponsiveContainer width="100%" height="100%" initialDimension={CHART_INITIAL_DIMENSION}>
+                <ResponsiveContainer
+                  width="100%"
+                  height="100%"
+                  initialDimension={CHART_INITIAL_DIMENSION}
+                >
                   <BarChart
                     data={recentOnlineData}
                     margin={{ top: 5, right: 0, bottom: 0, left: 0 }}
                   >
                     <XAxis dataKey="timestamp" hide />
                     <YAxis domain={[0, 3600]} hide />
-                    {/* Tooltip 按变换后的 DOM 尺寸反复测量、定位，3D 翻转中会形成更新循环。
-                        只在背面翻转完成后挂载；active=false 仍会测量，不能阻止循环。 */}
                     {isFlipped && !isFlipping && (
                       <Tooltip
                         cursor={{ fill: 'hsl(var(--muted) / 0.32)' }}
@@ -354,12 +385,73 @@ function formatStorageBytes(bytes: number): string {
   return `${value.toFixed(value >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`
 }
 
-const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVersion: string | undefined }) {
+function AccountStatusBadges({
+  accounts,
+  loading,
+}: {
+  accounts: BotPlatformAccount[]
+  loading: boolean
+}) {
+  const activeAccounts = accounts.filter((item) => !item.disabled)
+  const onlineAccounts = activeAccounts.filter((item) => item.online)
+
+  if (loading && accounts.length === 0) {
+    return (
+      <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+        <Wifi className="h-3.5 w-3.5 opacity-60" />
+        检测账号
+      </span>
+    )
+  }
+
+  if (activeAccounts.length === 0) {
+    return (
+      <Link
+        to="/adapter-management"
+        className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+      >
+        <WifiOff className="h-3.5 w-3.5" />
+        未接入账号
+      </Link>
+    )
+  }
+
+  const primaryOnline = onlineAccounts[0]
+  return (
+    <Link
+      to="/adapter-management"
+      className="hover:bg-accent/60 inline-flex items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors"
+    >
+      <span
+        className={cn(
+          'h-2 w-2 shrink-0 rounded-full',
+          onlineAccounts.length > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+        )}
+      />
+      <span className="font-medium tabular-nums">
+        {primaryOnline
+          ? `${primaryOnline.platform.toUpperCase()} ${primaryOnline.account_id}`
+          : `${activeAccounts[0].platform.toUpperCase()} ${activeAccounts[0].account_id}`}
+      </span>
+      <Badge
+        variant={onlineAccounts.length > 0 ? 'secondary' : 'outline'}
+        className="h-5 px-1.5 text-[11px] tabular-nums"
+      >
+        {onlineAccounts.length}/{activeAccounts.length} 在线
+      </Badge>
+    </Link>
+  )
+}
+
+const IndexPageContent = memo(function IndexPageContent({
+  botVersion,
+}: {
+  botVersion: string | undefined
+}) {
   const { i18n, t } = useTranslation()
-  const { themeConfig } = useContext(ThemeProviderContext)
+  const { botStatus, refreshBotStatus } = useContext(BotRuntimeContext)
   const { triggerRestart, isRestarting } = useRestart()
 
-  // 各数据源领域 hook（页面逻辑下沉，主文件退化为薄渲染层）
   const {
     dashboardData,
     error: dashboardError,
@@ -369,25 +461,11 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
   } = useDashboardData()
   const { featureStatus, fetchFeatureStatus } = useFeatureStatus()
   const { localCacheStats, isLocalCacheStatsLoading, fetchLocalCacheStats } = useLocalCacheMetrics()
-  const {
-    hitokoto,
-    hitokotoLoading,
-    hitokotoSettings,
-    versionCompatibility,
-    fetchHitokoto,
-    saveHitokotoSettings,
-  } = useMaibotVersion()
+  const { accounts, loading: accountsLoading, fetchAccounts } = useBotAccounts()
   const { pluginHomeCards } = usePluginHomeCards()
-  const newsState = useNews()
-  const newsReadState = useNewsReadState()
-  const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null)
-  const openNews = (item: NewsItem) => {
-    newsReadState.markRead(item)
-    setSelectedNews(item)
-  }
 
-  const [hitokotoEditorOpen, setHitokotoEditorOpen] = useState(false)
   const [storageDisplayMode, setStorageDisplayMode] = useState<'size' | 'count'>('size')
+  const [refreshingAll, setRefreshingAll] = useState(false)
 
   const handleRestart = useCallback(async () => {
     await triggerRestart()
@@ -409,20 +487,26 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
     handleRestart,
   })
 
-  // 初始加载各数据源
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect -- 挂载时拉取仪表盘各数据源 */
-    fetchDashboardData()
-    fetchHitokoto()
-    fetchFeatureStatus()
-    fetchLocalCacheStats()
+    void fetchDashboardData()
+    void fetchFeatureStatus()
+    void fetchLocalCacheStats()
+    void fetchAccounts()
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [
-    fetchDashboardData,
-    fetchHitokoto,
-    fetchFeatureStatus,
-    fetchLocalCacheStats,
-  ])
+  }, [fetchDashboardData, fetchFeatureStatus, fetchLocalCacheStats, fetchAccounts])
+
+  const handleRefreshAll = useCallback(async () => {
+    setRefreshingAll(true)
+    refreshBotStatus()
+    await Promise.allSettled([
+      fetchDashboardData(true),
+      fetchFeatureStatus(),
+      fetchLocalCacheStats(),
+      fetchAccounts(true),
+    ])
+    setRefreshingAll(false)
+  }, [refreshBotStatus, fetchDashboardData, fetchFeatureStatus, fetchLocalCacheStats, fetchAccounts])
 
   if (dashboardError && !dashboardData) {
     return (
@@ -451,7 +535,7 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
           <ThinkingIllustration size="lg" className="mx-auto" />
           <div className="space-y-2">
             <Progress value={loadingProgress} className="h-2" />
-            <p className="text-muted-foreground text-xs">{loadingProgress}%</p>
+            <p className="text-muted-foreground text-xs tabular-nums">{loadingProgress}%</p>
           </div>
         </div>
       </div>
@@ -465,18 +549,19 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
   const imageCacheSize = imageCacheDirectory?.total_size ?? 0
   const emojiCacheSize = emojiCacheDirectory?.total_size ?? 0
   const logCacheSize = logCacheDirectory?.total_size ?? 0
-  const databaseSize = localCacheStats?.database.total_size ?? 0
+  const databaseSize = localCacheStats?.database?.total_size ?? 0
   const totalStorageSize =
     localCacheDirectories.reduce((total, item) => total + item.total_size, 0) + databaseSize
   const totalStorageFileCount =
     localCacheDirectories.reduce((total, item) => total + item.file_count, 0) +
-    (localCacheStats?.database.files.length ?? 0)
+    (localCacheStats?.database?.files?.length ?? 0)
   const totalStorageRecordCount = localCacheDirectories.reduce(
     (total, item) => total + item.db_records,
     0
   )
-  const totalStorageTableCount = localCacheStats?.database.tables.length ?? 0
+  const totalStorageTableCount = localCacheStats?.database?.tables?.length ?? 0
   const hasLocalCacheStats = localCacheStats !== null
+  const cacheHitRate = dashboardData.summary.cache_hit_rate
   const storageDetails = [
     {
       key: 'images',
@@ -504,8 +589,8 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
       label: t('home.storage.database'),
       size: databaseSize,
       detail: t('home.storage.databaseDetail', {
-        files: localCacheStats?.database.files.length ?? 0,
-        tables: localCacheStats?.database.tables.length ?? 0,
+        files: localCacheStats?.database?.files?.length ?? 0,
+        tables: localCacheStats?.database?.tables?.length ?? 0,
       }),
     },
   ]
@@ -537,10 +622,22 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
         <Card className="h-full">
           <CardContent
             data-home-titleless-content="true"
-            className="relative flex flex-col justify-center py-3 sm:py-3"
+            className="relative flex h-full flex-col justify-between p-3.5"
           >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-muted-foreground text-xs font-semibold">工作台直达</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                aria-label={t('home.quickActions.customize')}
+                onClick={() => setQuickShortcutDialogOpen(true)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </Button>
+            </div>
             {selectedQuickShortcuts.length === 0 ? (
-              <div className="text-muted-foreground flex flex-col gap-3 rounded-lg border border-dashed p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-muted-foreground flex flex-1 items-center justify-between gap-2 rounded-lg border border-dashed px-3 text-xs">
                 <span>{t('home.quickActions.empty')}</span>
                 <Button
                   variant="outline"
@@ -551,58 +648,42 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                 </Button>
               </div>
             ) : (
-              <div data-home-quick-actions-list="true" className="flex flex-wrap gap-2">
+              <div
+                data-home-quick-actions-list="true"
+                className="grid flex-1 grid-cols-2 content-center gap-2"
+              >
                 {selectedQuickShortcuts.map((shortcut) => {
                   const Icon = shortcut.icon
                   const content = (
                     <>
                       <Icon
-                        className={`h-4 w-4 ${shortcut.id === 'action:restart' && isRestarting ? 'animate-spin' : ''}`}
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          shortcut.id === 'action:restart' && isRestarting && 'animate-spin'
+                        )}
                       />
                       <span className="min-w-0 flex-1 truncate text-left">{shortcut.label}</span>
-                      {shortcut.badge && (
-                        <span
-                          data-quick-action-badge="true"
-                          className="ml-1 shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-xs text-white"
-                        >
-                          {shortcut.badge}
-                        </span>
-                      )}
-                      {shortcut.external && <ExternalLink className="h-3.5 w-3.5 shrink-0" />}
                     </>
                   )
 
                   if (shortcut.href) {
-                    const internalUrl = shortcut.external
-                      ? null
-                      : new URL(shortcut.href, window.location.origin)
+                    const internalUrl = new URL(shortcut.href, window.location.origin)
                     return (
                       <Button
                         key={shortcut.id}
                         variant="outline"
                         size="sm"
                         asChild
-                        className="max-w-[14rem] justify-start gap-2 overflow-hidden sm:max-w-[18rem]"
+                        className="h-9 justify-start gap-2 overflow-hidden px-2.5"
                       >
-                        {internalUrl ? (
-                          <Link
-                            to={internalUrl.pathname}
-                            search={Object.fromEntries(internalUrl.searchParams)}
-                            hash={internalUrl.hash.slice(1)}
-                            title={shortcut.label}
-                          >
-                            {content}
-                          </Link>
-                        ) : (
-                          <a
-                            href={shortcut.href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={shortcut.label}
-                          >
-                            {content}
-                          </a>
-                        )}
+                        <Link
+                          to={internalUrl.pathname}
+                          search={Object.fromEntries(internalUrl.searchParams)}
+                          hash={internalUrl.hash.slice(1)}
+                          title={shortcut.label}
+                        >
+                          {content}
+                        </Link>
                       </Button>
                     )
                   }
@@ -614,7 +695,7 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                       size="sm"
                       onClick={shortcut.action}
                       disabled={shortcut.disabled}
-                      className="max-w-[14rem] justify-start gap-2 overflow-hidden sm:max-w-[18rem]"
+                      className="h-9 justify-start gap-2 overflow-hidden px-2.5"
                       title={shortcut.label}
                     >
                       {content}
@@ -628,109 +709,6 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
       ),
     },
     {
-      id: 'builtin:stats-overview',
-      title: t('home.stats.overviewTitle'),
-      description: t('home.stats.overviewDesc'),
-      width: 'large',
-      allowedWidths: ['large', 'wide', 'full'],
-      preferredHeight: 'low',
-      category: 'statistics',
-      source: 'builtin',
-      render: () => <StatisticsOverviewCard />,
-    },
-    {
-      id: 'builtin:news',
-      title: t('home.news.title'),
-      description: t('home.news.description'),
-      width: 'small',
-      allowedWidths: ['small', 'medium', 'large'],
-      preferredHeight: 'low',
-      category: 'status',
-      source: 'builtin',
-      render: () => <NewsCard newsState={newsState} readState={newsReadState} onOpen={openNews} />,
-    },
-    {
-      id: 'builtin:prompt-cache',
-      title: t('home.cache.title'),
-      description: t('home.cache.description'),
-      width: 'medium',
-      allowedWidths: ['medium', 'large'],
-      preferredHeight: 'low',
-      category: 'statistics',
-      source: 'builtin',
-      render: () => <PromptCacheCard />,
-    },
-    {
-      id: 'builtin:request-trend',
-      title: t('home.charts.requestTrend'),
-      description: t('home.charts.requestTrendDescCompact'),
-      width: 'large',
-      allowedWidths: ['large', 'wide', 'full'],
-      preferredHeight: 'high',
-      category: 'statistics',
-      source: 'builtin',
-      render: () => <RequestTrendCard />,
-    },
-    {
-      id: 'builtin:token-trend',
-      title: t('home.charts.tokenUsage'),
-      description: t('home.charts.tokenUsageSplitDesc'),
-      width: 'large',
-      allowedWidths: ['large', 'wide', 'full'],
-      preferredHeight: 'high',
-      category: 'statistics',
-      source: 'builtin',
-      render: () => <TokenTrendCard />,
-    },
-    {
-      id: 'builtin:cost-trend',
-      title: t('home.charts.costTrend'),
-      description: t('home.charts.costTrendDesc'),
-      width: 'large',
-      allowedWidths: ['large', 'wide', 'full'],
-      preferredHeight: 'high',
-      category: 'statistics',
-      source: 'builtin',
-      defaultHidden: true,
-      render: () => <CostTrendCard />,
-    },
-    {
-      id: 'builtin:model-distribution',
-      title: t('home.charts.modelDistribution'),
-      description: t('home.charts.modelDistributionCardDesc'),
-      width: 'large',
-      allowedWidths: ['large', 'wide'],
-      preferredHeight: 'high',
-      category: 'analysis',
-      source: 'builtin',
-      defaultHidden: true,
-      render: () => <ModelDistributionCard />,
-    },
-    {
-      id: 'builtin:model-details',
-      title: t('home.charts.modelDetails'),
-      description: t('home.charts.modelDetailsTokenDesc'),
-      width: 'large',
-      allowedWidths: ['large', 'wide', 'full'],
-      preferredHeight: 'high',
-      category: 'analysis',
-      source: 'builtin',
-      defaultHidden: true,
-      render: () => <ModelDetailsCard />,
-    },
-    {
-      id: 'builtin:daily-statistics',
-      title: t('home.charts.dailyStats'),
-      description: t('home.charts.dailyStatsRangeDesc'),
-      width: 'full',
-      allowedWidths: ['wide', 'full'],
-      preferredHeight: 'high',
-      category: 'analysis',
-      source: 'builtin',
-      defaultHidden: true,
-      render: () => <DailyStatisticsCard />,
-    },
-    {
       id: 'builtin:storage',
       title: t('home.storage.title'),
       width: 'large',
@@ -740,11 +718,11 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
         <Card className="h-full xl:self-stretch">
           <CardContent
             data-home-titleless-content="true"
-            className="relative flex h-full flex-col pt-4 sm:pt-5"
+            className="relative flex h-full flex-col pt-3.5 pb-3"
           >
             <button
               type="button"
-              className="text-muted-foreground/55 hover:text-muted-foreground absolute top-2.5 right-3 flex items-center gap-1 text-[10px] transition-colors"
+              className="text-muted-foreground/60 hover:text-muted-foreground absolute top-3 right-3.5 flex items-center gap-1 text-[11px] transition-colors"
               aria-label={t('home.storage.switchDisplay')}
               onClick={() => setStorageDisplayMode((mode) => (mode === 'size' ? 'count' : 'size'))}
             >
@@ -766,12 +744,12 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                 {t('home.storage.countMode')}
               </span>
             </button>
-            <div className="flex h-full flex-col gap-3">
+            <div className="flex h-full flex-col gap-2.5">
               <div className="pr-20">
                 <div
                   className={cn(
-                    'font-bold',
-                    storageDisplayMode === 'size' ? 'text-2xl' : 'text-base'
+                    'font-bold tabular-nums',
+                    storageDisplayMode === 'size' ? 'text-2xl leading-tight' : 'text-sm'
                   )}
                 >
                   {hasLocalCacheStats
@@ -786,18 +764,11 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                       ? t('home.storage.reading')
                       : '-'}
                 </div>
-                {!hasLocalCacheStats && (
-                  <p className="text-muted-foreground mt-1 text-xs">
-                    {isLocalCacheStatsLoading
-                      ? t('home.storage.readingDescription')
-                      : t('home.storage.unavailable')}
-                  </p>
-                )}
               </div>
               {hasLocalCacheStats && (
                 <div
                   data-home-storage-details="true"
-                  className="grid flex-1 grid-cols-1 content-center gap-x-7 gap-y-4 lg:grid-cols-2"
+                  className="grid flex-1 grid-cols-1 content-center gap-x-6 gap-y-2.5 lg:grid-cols-2"
                 >
                   {storageDetails.map((item) => {
                     const percent = totalStorageSize > 0 ? (item.size / totalStorageSize) * 100 : 0
@@ -807,42 +778,44 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                         key={item.key}
                         data-home-storage-row="true"
                         className={cn(
-                          'min-w-0 text-sm',
+                          'min-w-0 text-xs',
                           storageDisplayMode === 'size'
-                            ? 'grid grid-cols-[auto_1fr_auto] items-baseline gap-x-3 gap-y-2'
-                            : 'flex items-baseline justify-between gap-3'
+                            ? 'grid grid-cols-[auto_1fr_auto] items-baseline gap-x-2.5 gap-y-1.5'
+                            : 'flex items-baseline justify-between gap-2'
                         )}
                       >
-                        <>
-                          <span className="shrink-0 text-sm font-bold">{item.label}</span>
-                          {storageDisplayMode === 'size' ? (
-                            <>
-                              <span className="text-primary text-base font-bold">
-                                {formatStorageBytes(item.size)}
-                              </span>
-                              <span className="text-muted-foreground shrink-0 text-right text-sm font-medium tabular-nums">
-                                {percent.toFixed(percent >= 10 ? 0 : 1)}%
-                              </span>
-                            </>
-                          ) : (
-                            <span className="text-muted-foreground min-w-0 truncate text-right text-sm font-medium">
-                              {item.detail}
+                        <span className="shrink-0 font-semibold">{item.label}</span>
+                        {storageDisplayMode === 'size' ? (
+                          <>
+                            <span className="text-primary text-sm font-bold tabular-nums">
+                              {formatStorageBytes(item.size)}
                             </span>
-                          )}
-                        </>
+                            <span className="text-muted-foreground shrink-0 text-right font-medium tabular-nums">
+                              {percent.toFixed(percent >= 10 ? 0 : 1)}%
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground min-w-0 truncate text-right font-medium tabular-nums">
+                            {item.detail}
+                          </span>
+                        )}
                         {storageDisplayMode === 'size' && (
-                          <Progress value={visiblePercent} aria-label={`${item.label}存储占用`} className="col-span-3 min-w-0" />
+                          <Progress
+                            value={visiblePercent}
+                            aria-label={`${item.label}存储占用`}
+                            className="col-span-3 h-1.5 min-w-0"
+                          />
                         )}
                       </div>
                     )
                   })}
                 </div>
               )}
-              <div data-home-storage-action="true" className="mt-auto flex justify-end pt-1">
+              <div data-home-storage-action="true" className="mt-auto flex justify-end pt-0.5">
                 <Link
                   to="/data-transfer"
                   hash="local-cache"
-                  className="group text-muted-foreground hover:text-primary focus-visible:ring-ring inline-flex shrink-0 items-center gap-1.5 py-1 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+                  className="group text-muted-foreground hover:text-primary inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors"
                 >
                   <span>{t('home.storage.manage')}</span>
                   <ArrowRight className="h-3 w-3 transition-transform duration-200 group-hover:translate-x-0.5 motion-reduce:transition-none" />
@@ -854,80 +827,97 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
       ),
     },
     {
-      id: 'builtin:hitokoto',
-      title: t('home.hitokoto.title'),
-      width: 'full',
-      category: 'status',
-      editLabel: t('home.hitokoto.edit'),
-      onEdit: () => setHitokotoEditorOpen(true),
+      id: 'builtin:stats-overview',
+      title: t('home.stats.overviewTitle'),
+      width: 'wide',
+      allowedWidths: ['large', 'wide', 'full'],
+      preferredHeight: 'low',
+      category: 'statistics',
       source: 'builtin',
-      variant: 'separator',
-      render: () => (
-        <div
-          data-home-hitokoto="true"
-          className={cn(
-            'bg-muted/20 flex h-full w-full items-center gap-3 rounded-lg px-4',
-            themeConfig.dashboardStyle !== 'future-retro' &&
-              'border-muted-foreground/30 border border-dashed'
-          )}
-        >
-          <div className="min-w-0 flex-1">
-            {hitokotoLoading ? (
-              <Skeleton className="h-5 w-full" />
-            ) : hitokoto ? (
-              <p
-                className={cn(
-                  'text-muted-foreground truncate',
-                  themeConfig.dashboardStyle === 'future-retro'
-                    ? 'text-[1.05rem] font-medium tracking-wide'
-                    : 'text-sm italic'
-                )}
-                style={
-                  themeConfig.dashboardStyle === 'future-retro'
-                    ? {
-                        fontFamily: '"MaiRetroQuote", "Noto Serif SC", "SimSun", serif',
-                        textShadow: '0 0.035em 0 hsl(var(--background))',
-                      }
-                    : undefined
-                }
-              >
-                "{hitokoto.hitokoto}"{hitokoto.from ? ` —— ${hitokoto.from}` : ''}
-              </p>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            data-home-hitokoto-edit="true"
-            aria-label={t('home.hitokoto.edit')}
-            title={t('home.hitokoto.edit')}
-            className="text-muted-foreground/55 hover:bg-accent/50 hover:text-foreground focus-visible:ring-ring flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
-            onClick={() => setHitokotoEditorOpen(true)}
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ),
+      render: () => <StatisticsOverviewCard />,
+    },
+    {
+      id: 'builtin:prompt-cache',
+      title: t('home.cache.title'),
+      width: 'medium',
+      allowedWidths: ['medium', 'large'],
+      preferredHeight: 'low',
+      category: 'statistics',
+      source: 'builtin',
+      render: () => <PromptCacheCard />,
+    },
+    {
+      id: 'builtin:token-trend',
+      title: t('home.charts.tokenUsage'),
+      width: 'large',
+      allowedWidths: ['large', 'wide', 'full'],
+      preferredHeight: 'high',
+      category: 'statistics',
+      source: 'builtin',
+      render: () => <TokenTrendCard />,
+    },
+    {
+      id: 'builtin:request-trend',
+      title: t('home.charts.requestTrend'),
+      width: 'large',
+      allowedWidths: ['large', 'wide', 'full'],
+      preferredHeight: 'high',
+      category: 'statistics',
+      source: 'builtin',
+      render: () => <RequestTrendCard />,
+    },
+    {
+      id: 'builtin:model-details',
+      title: t('home.charts.modelDetails'),
+      width: 'full',
+      allowedWidths: ['large', 'wide', 'full'],
+      preferredHeight: 'high',
+      category: 'analysis',
+      source: 'builtin',
+      render: () => <ModelDetailsCard />,
+    },
+    {
+      id: 'builtin:cost-trend',
+      title: t('home.charts.costTrend'),
+      width: 'large',
+      allowedWidths: ['large', 'wide', 'full'],
+      preferredHeight: 'high',
+      category: 'statistics',
+      source: 'builtin',
+      defaultHidden: true,
+      render: () => <CostTrendCard />,
+    },
+    {
+      id: 'builtin:model-distribution',
+      title: t('home.charts.modelDistribution'),
+      width: 'large',
+      allowedWidths: ['large', 'wide'],
+      preferredHeight: 'high',
+      category: 'analysis',
+      source: 'builtin',
+      defaultHidden: true,
+      render: () => <ModelDistributionCard />,
+    },
+    {
+      id: 'builtin:daily-statistics',
+      title: t('home.charts.dailyStats'),
+      width: 'full',
+      allowedWidths: ['wide', 'full'],
+      preferredHeight: 'high',
+      category: 'analysis',
+      source: 'builtin',
+      defaultHidden: true,
+      render: () => <DailyStatisticsCard />,
     },
   ]
-  const firstRowCardIds = ['builtin:bot-status', 'builtin:quick-actions', 'builtin:storage']
-  const hitokotoCardId = 'builtin:hitokoto'
-  const orderedHomeCards = [
-    ...firstRowCardIds
-      .map((id) => homeCards.find((card) => card.id === id))
-      .filter((card): card is HomeCardDefinition => card !== undefined),
-    ...homeCards.filter((card) => card.id === hitokotoCardId),
-    ...homeCards.filter((card) => !firstRowCardIds.includes(card.id) && card.id !== hitokotoCardId),
-  ]
-  const versionsMismatch =
-    versionCompatibility?.status !== undefined && versionCompatibility.status !== 'compatible'
-  // 移动端由 Layout 的 main 滚动，内层按内容撑高并允许滚动传递，避免拦截触摸滑动。
+
   return (
     <ScrollArea
       className="h-full max-lg:h-auto"
       viewportClassName="max-lg:h-auto max-lg:overscroll-auto"
       scrollbars="vertical"
     >
-      <div data-home-page="true" className="space-y-2 p-4 sm:space-y-4 sm:p-6">
+      <div data-home-page="true" className="space-y-3 p-4 sm:space-y-4 sm:p-6">
         {dashboardError && (
           <Card className="border-destructive/50 bg-destructive/5">
             <CardContent className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -947,6 +937,7 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
             </CardContent>
           </Card>
         )}
+
         <MobilePageHeader
           eyebrow={new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
             month: 'long',
@@ -965,71 +956,81 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
             </Link>
           }
         />
+
+        {/* 顶部运维遥测状态条：实例在线时长、QQ 账号连接态与核心缓存指标 */}
         <div
           data-home-command-strip="true"
-          className={cn(
-            'text-primary flex flex-wrap items-center gap-x-7 gap-y-2 font-sans font-black tracking-[0.12em] uppercase',
-            versionsMismatch && 'text-amber-600 dark:text-amber-400'
-          )}
+          className="bg-card/80 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 rounded-lg border px-3.5 py-2.5 text-xs"
         >
-          <button
-            type="button"
-            data-home-version-button="true"
-            className="inline-flex items-baseline gap-2"
-            onClick={() => openUpdateNotice('maibot')}
-          >
-            <span className="text-[11px] tracking-[0.2em] opacity-70">
-              {t('home.versionCard.maibotVersion')}
-            </span>
-            <span className="text-base">
-              {botVersion ? `V${botVersion}` : t('home.versionCard.unknown')}
-            </span>
-          </button>
-          <button
-            type="button"
-            data-home-version-button="true"
-            className="inline-flex items-baseline gap-2"
-            onClick={() => openUpdateNotice('console')}
-          >
-            <span className="text-[11px] tracking-[0.2em] opacity-70">
-              {t('home.versionCard.consoleVersion')}
-            </span>
-            <span className="text-base">V{APP_VERSION}</span>
-          </button>
-          {versionsMismatch && <span className="text-sm">{t('home.versionCard.mismatch')}</span>}
-          <NewsStrip news={newsState.news} readState={newsReadState} onOpen={openNews} />
-          <span
-            aria-hidden="true"
-            data-home-version-stripes="true"
-            className="ml-auto hidden min-w-24 flex-1 basis-40"
-          >
-            <svg
-              data-home-version-spectrum="true"
-              viewBox="0 0 1100 180"
-              preserveAspectRatio="none"
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <div className="inline-flex items-center gap-2">
+              <span
+                className={cn(
+                  'h-2 w-2 shrink-0 rounded-full',
+                  botStatus?.running ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+                )}
+              />
+              <span className="font-semibold">
+                {botVersion ? `MaiBot v${botVersion}` : 'MaiBot'}
+              </span>
+              <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+                UI v{APP_VERSION}
+              </span>
+            </div>
+
+            {botStatus && (
+              <div className="text-muted-foreground inline-flex items-center gap-1.5 tabular-nums">
+                <Clock className="h-3.5 w-3.5" />
+                <span>{formatDuration(botStatus.uptime)}</span>
+              </div>
+            )}
+
+            <AccountStatusBadges accounts={accounts} loading={accountsLoading} />
+
+            <Link
+              to="/data-transfer"
+              hash="local-cache"
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 tabular-nums transition-colors"
             >
-              <path data-spectrum-line="green" d="M0 84 H1100" />
-              <path data-spectrum-line="gold" d="M0 90 H1100" />
-              <path data-spectrum-line="orange" d="M0 96 H1100" />
-            </svg>
-          </span>
+              <HardDrive className="h-3.5 w-3.5" />
+              <span>{hasLocalCacheStats ? formatStorageBytes(totalStorageSize) : '-'}</span>
+            </Link>
+
+            <div className="text-muted-foreground inline-flex items-center gap-1.5 tabular-nums">
+              <Cpu className="h-3.5 w-3.5" />
+              <span>
+                缓存命中{' '}
+                <strong className="text-foreground">
+                  {cacheHitRate === null ? 'N/A' : `${(cacheHitRate * 100).toFixed(1)}%`}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 px-2 text-xs"
+            disabled={refreshingAll}
+            onClick={() => void handleRefreshAll()}
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', refreshingAll && 'animate-spin')} />
+            刷新
+          </Button>
         </div>
 
-        <NewsDialog selectedNews={selectedNews} onClose={() => setSelectedNews(null)} />
-
         <HomeCardManager
-          cards={orderedHomeCards}
+          cards={homeCards}
           pluginCards={pluginHomeCards}
           controlsPortalId="home-card-controls-bottom"
         />
 
-        <div id="home-card-controls-bottom" className="flex justify-end pt-2" />
+        <div id="home-card-controls-bottom" className="flex justify-end pt-1" />
 
         <Dialog open={quickShortcutDialogOpen} onOpenChange={setQuickShortcutDialogOpen}>
-          <DialogContent style={{ '--dialog-width': '46rem' } as CSSProperties}>
+          <DialogContent style={{ '--dialog-width': '44rem' } as CSSProperties}>
             <DialogHeader>
               <DialogTitle>{t('home.quickActions.dialog.title')}</DialogTitle>
-              <DialogDescription>{t('home.quickActions.dialog.description')}</DialogDescription>
             </DialogHeader>
             <DialogBody viewportClassName="max-h-[60vh]">
               <div className="space-y-4 pr-1">
@@ -1047,28 +1048,22 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
                       <label
                         key={shortcut.id}
                         htmlFor={checkboxId}
-                        className="hover:bg-accent/40 flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors"
+                        className="hover:bg-accent/40 flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors"
                       >
                         <Checkbox
                           id={checkboxId}
-                          className="mt-0.5"
                           checked={checked}
                           onCheckedChange={(value) =>
                             toggleQuickShortcut(shortcut.id, value === true)
                           }
                         />
-                        <Icon className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium">{shortcut.label}</span>
-                            <Badge variant="outline" className="text-[10px]">
-                              {t(`home.quickActions.categories.${shortcut.category}`)}
-                            </Badge>
-                          </span>
-                          <span className="text-muted-foreground mt-1 block text-sm">
-                            {shortcut.description}
-                          </span>
+                        <Icon className="text-muted-foreground h-4 w-4 shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                          {shortcut.label}
                         </span>
+                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                          {t(`home.quickActions.categories.${shortcut.category}`)}
+                        </Badge>
                       </label>
                     )
                   })}
@@ -1093,15 +1088,6 @@ const IndexPageContent = memo(function IndexPageContent({ botVersion }: { botVer
           </DialogContent>
         </Dialog>
 
-        {hitokotoEditorOpen && (
-          <HitokotoEditorDialog
-            initialSettings={hitokotoSettings}
-            onOpenChange={setHitokotoEditorOpen}
-            onSave={saveHitokotoSettings}
-          />
-        )}
-
-        {/* 重启遮罩层 */}
         <RestartOverlay />
       </div>
     </ScrollArea>

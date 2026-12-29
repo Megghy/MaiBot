@@ -97,30 +97,26 @@ def test_common_filter_only_keeps_real_chat_messages() -> None:
     ] == history[:3]
 
 
-@pytest.mark.parametrize("retro", [False, True], ids=["normal", "retro"])
 @pytest.mark.parametrize("visual", [False, True], ids=["text", "visual"])
-def test_request_history_excludes_internal_messages(monkeypatch, retro: bool, visual: bool) -> None:
+def test_request_history_excludes_internal_messages(monkeypatch, visual: bool) -> None:
     generator = object.__new__(BaseMaisakaReplyGenerator)
     history = _build_mixed_history()
-    if retro:
-        # 替换模板与展示依赖，保留真实的复古入口过滤和图文上下文组装。
-        monkeypatch.setattr(generator, "_select_retro_prompt_name", lambda **kwargs: "test")
-        monkeypatch.setattr(generator, "_build_personality_prompt", lambda: "测试人设")
-        monkeypatch.setattr(generator, "_build_retro_template_context", lambda **kwargs: {
-            "extra_info_block": "",
-            "dialogue_prompt": "\n".join(message.processed_plain_text for message in kwargs["chat_history"]),
-        })
-        monkeypatch.setattr(generator, "_load_prompt", lambda name, **kwargs: kwargs["dialogue_prompt"], raising=False)
-        monkeypatch.setattr(
-            generator, "_render_retro_history_line", lambda message, history_by_id: message.processed_plain_text,
-        )
-        # 图片预处理会读取真实消息媒体；此测试不涉及图片缩放。
-        monkeypatch.setattr(generator, "_prepare_retro_visual_history", lambda messages: (messages, {}))
-        items = generator._build_retro_request_messages(
-            chat_history=history, reply_message=None, reply_reason="", enable_visual_message=visual,
-        )
-    else:
-        items = generator._build_history_messages(history, enable_visual_message=visual)
+    # 替换模板与展示依赖，保留真实的复古入口过滤和图文上下文组装。
+    monkeypatch.setattr(generator, "_select_retro_prompt_name", lambda **kwargs: "test")
+    monkeypatch.setattr(generator, "_build_personality_prompt", lambda: "测试人设")
+    monkeypatch.setattr(generator, "_build_retro_template_context", lambda **kwargs: {
+        "extra_info_block": "",
+        "dialogue_prompt": "\n".join(message.processed_plain_text for message in kwargs["chat_history"]),
+    })
+    monkeypatch.setattr(generator, "_load_prompt", lambda name, **kwargs: kwargs["dialogue_prompt"], raising=False)
+    monkeypatch.setattr(
+        generator, "_render_retro_history_line", lambda message, history_by_id: message.processed_plain_text,
+    )
+    # 图片预处理会读取真实消息媒体；此测试不涉及图片缩放。
+    monkeypatch.setattr(generator, "_prepare_retro_visual_history", lambda messages: (messages, {}))
+    items = generator._build_retro_request_messages(
+        chat_history=history, reply_message=None, reply_reason="", enable_visual_message=visual,
+    )
 
     text = "\n".join(get_item_text(item) for item in items)
     for message in history[:3]:
@@ -218,15 +214,9 @@ def test_replyer_time_blocks_include_weekday_and_period(monkeypatch) -> None:
     assert format_prompt_datetime(fixed_now) == "2026-11-13 17:04:39（星期五，傍晚）"
 
     generator = object.__new__(BaseMaisakaReplyGenerator)
-    monkeypatch.setattr(generator, "_select_temporary_reply_style", lambda: "")
     monkeypatch.setattr(generator, "_select_reply_style", lambda: "自然口语")
-    monkeypatch.setattr(generator, "_build_reply_attachment_prompt", lambda **kwargs: "")
     monkeypatch.setattr(
         "src.chat.replyer.retro_prompt.format_prompt_datetime",
-        lambda dt=None: format_prompt_datetime(fixed_now),
-    )
-    monkeypatch.setattr(
-        "src.chat.replyer.maisaka_generator_base.format_prompt_datetime",
         lambda dt=None: format_prompt_datetime(fixed_now),
     )
 
@@ -238,7 +228,4 @@ def test_replyer_time_blocks_include_weekday_and_period(monkeypatch) -> None:
         reply_requirements="",
     )
     assert retro_ctx["time_block"] == "当前时间：2026-11-13 17:04:39（星期五，傍晚）"
-
-    final_user_msg = generator._build_final_user_message(chat_history=[], reply_message=None)
-    assert final_user_msg.startswith("当前时间：2026-11-13 17:04:39（星期五，傍晚）")
 

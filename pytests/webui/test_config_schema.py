@@ -1,13 +1,8 @@
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 from src.config.config import Config
 from src.config.config_base import ConfigBase, Field
 from src.config.official_configs import ChatConfig, ChatMemoryConfig, MessageReceiveConfig
-from src.webui.dependencies import require_auth
 from src.webui.config_schema import ConfigSchemaGenerator
-from src.webui.routers.config import compat_router
 
 
 def _get_reply_timing_schema(config_schema):
@@ -77,7 +72,7 @@ def test_chat_memory_schema_exposes_visual_recall_thresholds():
     schema = ConfigSchemaGenerator.generate_schema(ChatMemoryConfig)
     fields = {field["name"]: field for field in schema["fields"]}
 
-    assert fields["visual_vector_threshold"]["default"] == 0.72
+    assert fields["visual_vector_threshold"]["default"] == 0.65
     assert fields["visual_rerank_threshold"]["default"] == 0.78
 
 
@@ -155,14 +150,3 @@ def test_advanced_fields_are_marked_in_webui_schema():
     assert "normal_field" in field_by_name
     assert "advanced_field" in field_by_name
     assert field_by_name["advanced_field"]["advanced"] is True
-
-
-def test_compat_config_schema_route_returns_schema():
-    app = FastAPI()
-    app.include_router(compat_router)
-    app.dependency_overrides[require_auth] = lambda: "test-token"
-
-    response = TestClient(app).get("/api/config/schema")
-
-    assert response.status_code == 200
-    assert "nested" in response.json()["schema"]

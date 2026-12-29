@@ -7,10 +7,10 @@ from src.chat.debounce import MessageDebouncer
 from src.common.utils import utils_config
 from src.common.utils.utils_config import ChatConfigUtils
 from src.config.official_configs import PrivateReplyPauseRule
-from src.maisaka.focus.manager import FocusModeManager
 from src.maisaka import runtime as runtime_module
 from src.maisaka.runtime import MaisakaHeartFlowChatting
 from src.maisaka.turn_trigger import scheduler as scheduler_module
+from src.maisaka.turn_trigger.gates import TurnGateResult
 from src.maisaka.turn_trigger.scheduler import MessageTurnScheduler
 
 
@@ -45,7 +45,6 @@ def test_group_and_private_debounce_waits_and_hot_reload_are_independent(
         runtimes.append(runtime)
 
     group, private = runtimes
-    # 热重载无需新消息即可结束对应类型的等待，另一类型保持原有截止时间。
     timing.private_message_debounce_mode = "off"
     assert private._get_message_quiet_period_remaining_seconds() == 0.0
     assert group._get_message_quiet_period_remaining_seconds() == waits[group_mode]
@@ -59,26 +58,28 @@ def _build_scheduler(
     monkeypatch,
     *,
     quiet_seconds: float = 0.0,
-    backoff_seconds: float = 0.0,
     forced: bool = False,
     agent_state: str = "running",
     steering: bool = False,
-) -> tuple[MessageTurnScheduler, SimpleNamespace]:
+    is_group: bool = True,
+) -> tuple[MessageTurnScheduler, SimpleNamespace, Mock]:
     monkeypatch.setattr(
         scheduler_module,
         "global_config",
         SimpleNamespace(chat=SimpleNamespace(reply_timing=SimpleNamespace(planner_message_steering=steering))),
     )
+    fallback_mock = Mock(return_value=TurnGateResult(decision="trigger", detail="fallback"))
+    monkeypatch.setattr(scheduler_module, "evaluate_fallback_turn_gate", fallback_mock)
+    monkeypatch.setattr(scheduler_module, "has_turn_decision_owner", lambda runtime: False)
     runtime = SimpleNamespace(
         _agent_state=agent_state,
         _STATE_WAIT="wait",
         _message_turn_scheduled=False,
-        chat_stream=SimpleNamespace(is_group_session=True),
+        chat_stream=SimpleNamespace(is_group_session=is_group),
         _get_pending_message_count=lambda: 1,
         _get_effective_reply_frequency=lambda: 0.4,
         _is_reply_frequency_silent=lambda: False,
         _has_forced_turn_trigger=lambda: forced,
-        _idle_backoff=SimpleNamespace(get_delay_seconds=lambda pending_count: backoff_seconds),
         _get_message_quiet_period_remaining_seconds=lambda: quiet_seconds,
         _cancel_wait_timeout_task=Mock(),
         _update_stage_status=Mock(),
@@ -89,55 +90,42 @@ def _build_scheduler(
         log_prefix="[test]",
     )
     scheduler = MessageTurnScheduler(runtime)
-    scheduler._dynamic_reply_gate = Mock()
-    scheduler._dynamic_reply_gate.evaluate.return_value = SimpleNamespace(decision="trigger", detail="")
-    return scheduler, runtime
+    return scheduler, runtime, fallback_mock
 
 
 @pytest.mark.parametrize("forced", [False, True])
 def test_every_path_waits_for_debounce_before_judging(monkeypatch, forced: bool) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch, quiet_seconds=1.5, forced=forced)
+    scheduler, runtime, fallback_mock = _build_scheduler(monkeypatch, quiet_seconds=1.5, forced=forced)
 
     scheduler.schedule_message_turn()
 
     runtime._defer_message_turn_check.assert_called_once_with(1.5)
-    scheduler._dynamic_reply_gate.evaluate.assert_not_called()
-    scheduler._dynamic_reply_gate.record_forced_turn.assert_not_called()
+    fallback_mock.assert_not_called()
     runtime._enqueue_message_turn.assert_not_called()
 
 
-def test_dynamic_gate_evaluates_after_debounce_deadline(monkeypatch) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch)
+def test_fallback_gate_evaluates_after_debounce_deadline(monkeypatch) -> None:
+    scheduler, runtime, fallback_mock = _build_scheduler(monkeypatch)
 
     scheduler.schedule_message_turn()
 
     runtime._defer_message_turn_check.assert_not_called()
-    scheduler._dynamic_reply_gate.evaluate.assert_called_once()
+    fallback_mock.assert_called_once()
     runtime._enqueue_message_turn.assert_called_once()
 
 
-def test_forced_turn_bypasses_idle_backoff(monkeypatch) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch, backoff_seconds=30.0, forced=True)
+def test_forced_turn_triggers_before_fallback_gate(monkeypatch) -> None:
+    scheduler, runtime, fallback_mock = _build_scheduler(monkeypatch, forced=True)
 
     scheduler.schedule_message_turn()
 
-    scheduler._dynamic_reply_gate.record_forced_turn.assert_called_once()
+    fallback_mock.assert_not_called()
     runtime._defer_message_turn_check.assert_not_called()
     runtime._enqueue_message_turn.assert_called_once()
-
-
-def test_idle_backoff_defers_before_dynamic_gate(monkeypatch) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch, backoff_seconds=30.0)
-
-    scheduler.schedule_message_turn()
-
-    runtime._defer_message_turn_check.assert_called_once_with(30.0)
-    scheduler._dynamic_reply_gate.evaluate.assert_not_called()
-    runtime._enqueue_message_turn.assert_not_called()
 
 
 def test_steering_wait_resumes_only_after_debounce(monkeypatch) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch, quiet_seconds=1.0, agent_state="wait", steering=True)
+    scheduler, runtime, fallback_mock = _build_scheduler(monkeypatch, quiet_seconds=1.0, agent_state="wait", steering=True)
 
     scheduler.schedule_message_turn()
 
@@ -148,7 +136,7 @@ def test_steering_wait_resumes_only_after_debounce(monkeypatch) -> None:
     scheduler.schedule_message_turn()
 
     runtime._cancel_wait_timeout_task.assert_called_once()
-    scheduler._dynamic_reply_gate.evaluate.assert_not_called()
+    fallback_mock.assert_not_called()
     runtime._enqueue_message_turn.assert_called_once()
 
 
@@ -162,7 +150,6 @@ def test_private_reply_pause_ignores_legacy_frequency_and_plugin_adjustment(
     runtime.chat_stream = SimpleNamespace(is_group_session=False, platform="qq", user_id="123")
     runtime._talk_frequency_adjust = 0.0
     rules = [] if override is None else [PrivateReplyPauseRule(platform="qq", item_id="123", paused=override)]
-    # 不提供旧频率和动态规则字段，确保私聊链路不会再读取它们。
     monkeypatch.setattr(
         utils_config,
         "global_config",
@@ -194,9 +181,8 @@ def test_private_reply_pause_override_does_not_match_another_platform(monkeypatc
     assert ChatConfigUtils.get_talk_value("private-session", is_group_chat=False) == 1.0
 
 
-def test_paused_private_consumes_messages_without_forced_or_dynamic_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    scheduler, runtime = _build_scheduler(monkeypatch, backoff_seconds=30.0, forced=True)
-    runtime.chat_stream.is_group_session = False
+def test_paused_private_consumes_messages_without_forced_or_fallback_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler, runtime, fallback_mock = _build_scheduler(monkeypatch, forced=True, is_group=False)
     runtime._is_reply_frequency_silent = lambda: True
     runtime._get_effective_reply_frequency = lambda: 0.0
 
@@ -204,15 +190,4 @@ def test_paused_private_consumes_messages_without_forced_or_dynamic_gate(monkeyp
 
     runtime._enqueue_message_turn.assert_called_once()
     runtime._defer_message_turn_check.assert_not_called()
-    scheduler._dynamic_reply_gate.evaluate.assert_not_called()
-    scheduler._dynamic_reply_gate.record_forced_turn.assert_not_called()
-
-
-def test_paused_private_cannot_bypass_pause_through_focus(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = FocusModeManager()
-    monkeypatch.setattr(manager, "is_enabled_for_chat", lambda **kwargs: True)
-    pause_check = Mock(return_value=True)
-    monkeypatch.setattr(ChatConfigUtils, "is_private_reply_paused", pause_check)
-
-    assert manager.is_enabled_for_session("private-session", is_group_chat=False) is False
-    pause_check.assert_called_once_with("private-session")
+    fallback_mock.assert_not_called()

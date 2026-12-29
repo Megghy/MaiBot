@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { BotPlatformAccountsHook, MultipleReplyStyleHook } from '../complexFieldHooks'
+import { BotPlatformAccountsHook, LongTextFieldHook } from '../complexFieldHooks'
 import { createJsonFieldHook } from '../JsonFieldHookFactory'
 import { createListItemEditorHook } from '../ListItemEditorHookFactory'
 import * as botAccountsApi from '@/lib/bot-accounts-api'
@@ -43,13 +43,13 @@ describe('custom bot config hooks', () => {
     })
   })
 
-  it('colors string-list hook titles for advanced fields', () => {
+  it('colors long-text hook titles for advanced fields', () => {
     const { container } = render(
-      <MultipleReplyStyleHook
-        fieldPath="personality.multiple_reply_style"
+      <LongTextFieldHook
+        fieldPath="personality.reply_style"
         onChange={vi.fn()}
         schema={advancedSchema}
-        value={[]}
+        value=""
       />,
     )
 

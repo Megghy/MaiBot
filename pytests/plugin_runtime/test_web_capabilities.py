@@ -1,12 +1,13 @@
 """插件联网授权、结构化返回与统一服务错误传播。"""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 import asyncio
+import json
 
+import httpx
 import pytest
 
-from src.core.tooling import ToolExecutionResult
 from src.plugin_runtime.capabilities import web
 from src.plugin_runtime.host.authorization import AuthorizationManager
 from src.plugin_runtime.host.capability_service import CapabilityService
@@ -18,119 +19,139 @@ from src.web_search.service import WebSearchService
 @pytest.fixture
 def bridge(monkeypatch):
     config = WebRuntimeConfig(
-        enabled=True, search="shared", fetch="shared", preview_chars=500,
-        services={"shared": {"adapter": "stepsearch_mcp", "server_ref": "stepsearch"}},
+        enabled=True,
+        search="shared",
+        fetch="shared",
+        preview_chars=500,
+        services={"shared": {"adapter": "tavily", "api_key": "test-secret"}},
     )
-    mcp = SimpleNamespace(call_tool_invocation=AsyncMock())
+    state = {"handler": None, "calls": []}
+
+    async def transport_handler(request: httpx.Request) -> httpx.Response:
+        state["calls"].append(request)
+        handler = state["handler"]
+        if handler is None:
+            return httpx.Response(500, json={"error": "unconfigured"})
+        result = handler(request)
+        if asyncio.iscoroutine(result):
+            return await result
+        return result
+
     monkeypatch.setattr(web, "get_config", lambda: config)
-    monkeypatch.setattr(web, "get_service", lambda: WebSearchService(mcp))
+    monkeypatch.setattr(web, "get_service", lambda: WebSearchService(transport=httpx.MockTransport(transport_handler)))
     authorization = AuthorizationManager()
     authorization.register_plugin("test", ["web.search", "web.fetch"])
     capabilities = CapabilityService(authorization)
     capabilities.register_capability("web.search", web.call)
     capabilities.register_capability("web.fetch", web.call)
-    return config, mcp, authorization, capabilities
+    return config, state, authorization, capabilities
 
 
 def request(capability, args):
     return Envelope(
-        request_id=1, message_type=MessageType.REQUEST, plugin_id="test", method="cap.call",
+        request_id=1,
+        message_type=MessageType.REQUEST,
+        plugin_id="test",
+        method="cap.call",
         payload={"capability": capability, "args": args},
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capability,args,data", [
-    ("web.search", {"query": " query ", "max_results": 2}, {
-        "results": [{"title": "Title", "url": "https://example.com", "snippet": "Snippet", "time": "2026-10-26"}],
-    }),
-    ("web.fetch", {"url": "https://example.com"}, {
-        "page": {"title": "Title", "url": "https://example.com", "markdown": "正文" * 3000},
-    }),
-])
-async def test_authorized_calls_return_full_results_and_preserve_plugin_identity(bridge, capability, args, data):
-    _, mcp, _, capabilities = bridge
-    mcp.call_tool_invocation.return_value = ToolExecutionResult(
-        tool_name="unused", success=True, structured_content=data,
+async def test_authorized_search_returns_full_results(bridge):
+    _, state, _, capabilities = bridge
+    state["handler"] = lambda req: httpx.Response(
+        200,
+        json={
+            "results": [
+                {
+                    "title": "Title",
+                    "url": "https://example.com",
+                    "content": "Snippet",
+                    "published_date": "2026-10-26",
+                }
+            ]
+        },
     )
-    response = await capabilities.handle_capability_request(request(capability, args))
+    response = await capabilities.handle_capability_request(request("web.search", {"query": " query ", "max_results": 2}))
     assert response.error is None
     payload = response.payload["result"]["result"]
     assert payload["service"] == "shared"
     assert payload["retrieved_at"].endswith("+00:00")
-    assert "result_id" not in payload
-    invocation = mcp.call_tool_invocation.await_args.args[0]
-    assert invocation.metadata == {"plugin_id": "test", "mcp_server_name": "stepsearch"}
-    assert invocation.session_id == ""
-    if capability == "web.search":
-        assert invocation.arguments == {"query": "query", "n": 2}
-        assert payload["query"] == "query"
-        assert payload["content_kind"] == "search_results"
-        assert payload["results"][0]["published_at"] == "2026-10-26"
-    else:
-        assert payload["content_kind"] == "page_text"
-        assert payload["content"] == data["page"]["markdown"]
+    assert payload["query"] == "query"
+    assert payload["content_kind"] == "search_results"
+    assert payload["results"][0]["published_at"] == "2026-10-26"
+    sent_body = json.loads(state["calls"][0].content)
+    assert sent_body["query"] == "query"
+    assert sent_body["max_results"] == 2
+
+
+@pytest.mark.asyncio
+async def test_authorized_fetch_returns_page_text(bridge):
+    _, state, _, capabilities = bridge
+    long_text = "正文" * 3000
+    state["handler"] = lambda req: httpx.Response(
+        200,
+        json={"results": [{"url": "https://example.com", "title": "Title", "raw_content": long_text}]},
+    )
+    response = await capabilities.handle_capability_request(request("web.fetch", {"url": "https://example.com"}))
+    assert response.error is None
+    payload = response.payload["result"]["result"]
+    assert payload["content_kind"] == "page_text"
+    assert payload["content"] == long_text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("capability", ["web.search", "web.fetch"])
 async def test_undeclared_capabilities_are_denied_before_network(bridge, capability):
-    _, mcp, authorization, capabilities = bridge
+    _, state, authorization, capabilities = bridge
     authorization.register_plugin("test", [])
     response = await capabilities.handle_capability_request(request(capability, {}))
     assert response.error["code"] == "E_CAPABILITY_DENIED"
-    mcp.call_tool_invocation.assert_not_awaited()
+    assert not state["calls"]
 
 
 @pytest.mark.asyncio
 async def test_disabled_service_is_not_used(bridge):
-    config, mcp, _, capabilities = bridge
+    config, state, _, capabilities = bridge
     config.enabled = False
     response = await capabilities.handle_capability_request(request("web.search", {"query": "query"}))
     assert "未启用" in response.error["message"]
-    mcp.call_tool_invocation.assert_not_awaited()
+    assert not state["calls"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capability,args", [
-    ("web.search", {"query": " "}),
-    ("web.search", {"query": "query", "max_results": True}),
-    ("web.search", {"query": "query", "max_results": 21}),
-    ("web.search", {"query": "query", "api_key": "override"}),
-    ("web.fetch", {"url": "file:///local"}),
-    ("web.fetch", {"url": "https://example.com", "service": "override"}),
-])
+@pytest.mark.parametrize(
+    "capability,args",
+    [
+        ("web.search", {"query": " "}),
+        ("web.search", {"query": "query", "max_results": True}),
+        ("web.search", {"query": "query", "max_results": 21}),
+        ("web.search", {"query": "query", "api_key": "override"}),
+        ("web.fetch", {"url": "file:///local"}),
+        ("web.fetch", {"url": "https://example.com", "service": "override"}),
+    ],
+)
 async def test_invalid_arguments_fail_before_network(bridge, capability, args):
-    _, mcp, _, capabilities = bridge
+    _, state, _, capabilities = bridge
     response = await capabilities.handle_capability_request(request(capability, args))
     assert response.error["code"] == "E_CAPABILITY_FAILED"
-    mcp.call_tool_invocation.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_upstream_failure_is_not_an_empty_result(bridge):
-    _, mcp, _, capabilities = bridge
-    mcp.call_tool_invocation.return_value = ToolExecutionResult(
-        tool_name="web_search", success=False, error_message="private upstream response",
-    )
-    response = await capabilities.handle_capability_request(request("web.search", {"query": "query"}))
-    assert "StepSearch MCP 调用失败" in response.error["message"]
-    assert "private upstream response" not in response.error["message"]
+    assert not state["calls"]
 
 
 @pytest.mark.asyncio
 async def test_timeout_cancels_upstream_call(bridge):
-    config, mcp, _, capabilities = bridge
+    config, state, _, capabilities = bridge
     config.services["shared"].timeout = 0.01
     cancelled = asyncio.Event()
 
-    async def slow(*args):
+    async def slow(req):
         try:
             await asyncio.Event().wait()
         finally:
             cancelled.set()
 
-    mcp.call_tool_invocation.side_effect = slow
+    state["handler"] = slow
     response = await capabilities.handle_capability_request(request("web.search", {"query": "query"}))
     assert "超过" in response.error["message"]
     assert cancelled.is_set()
@@ -138,10 +159,10 @@ async def test_timeout_cancels_upstream_call(bridge):
 
 @pytest.mark.asyncio
 async def test_oversized_result_is_rejected_without_silent_truncation(bridge):
-    _, mcp, _, capabilities = bridge
-    mcp.call_tool_invocation.return_value = ToolExecutionResult(
-        tool_name="web_fetch", success=True,
-        structured_content={"page": {"title": "Title", "url": "https://example.com", "markdown": "x" * 500001}},
+    _, state, _, capabilities = bridge
+    state["handler"] = lambda req: httpx.Response(
+        200,
+        json={"results": [{"url": "https://example.com", "title": "Title", "raw_content": "x" * 500001}]},
     )
     response = await capabilities.handle_capability_request(request("web.fetch", {"url": "https://example.com"}))
     assert "传输限制" in response.error["message"]

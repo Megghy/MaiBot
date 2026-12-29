@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { HTMLAttributes, ReactNode } from 'react'
 
@@ -34,14 +34,10 @@ function ManageItemLink({ item, children, ...rest }: ManageItemLinkProps) {
   )
 }
 
-/**
- * 移动端「管理」页：把侧栏的全部入口按分组铺开。
- * 原版风格是分组列表；千禧风格是印着丝印标题的模块，里面一排排键帽。
- */
 export function ManagePage() {
   const { t } = useTranslation()
   const { themeConfig } = useTheme()
-  const { menuSections, openSearch } = useMobileNav()
+  const { menuSections } = useMobileNav()
   const millennium = themeConfig.dashboardStyle === 'millennium'
 
   const sections = [...menuSections, ...MOBILE_EXTRA_MANAGE_SECTIONS]
@@ -60,16 +56,6 @@ export function ManagePage() {
       <h1 data-mobile-large-title="true" className="px-1 text-3xl font-bold tracking-tight">
         {t('mobileNav.manage')}
       </h1>
-
-      <button
-        type="button"
-        data-dashboard-input="true"
-        onClick={openSearch}
-        className="bg-muted text-muted-foreground flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-base"
-      >
-        <Search className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
-        <span className="truncate">{t('manage.searchPlaceholder')}</span>
-      </button>
 
       {sections.map((section) =>
         millennium ? (

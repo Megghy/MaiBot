@@ -3,7 +3,6 @@
   "private": true,
   "version": "1.9.13",
   "type": "module",
-  "main": "./out/main/index.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -14,84 +13,7 @@
     "test:run": "vitest run",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc -p tsconfig.app.json --noEmit --incremental false && tsc -p tsconfig.node.json --noEmit --incremental false && tsc -p tsconfig.vitest.json --noEmit --incremental false && tsc -p tsconfig.electron.json --noEmit --incremental false",
-    "electron:dev": "electron-vite dev",
-    "electron:build": "electron-vite build",
-    "electron:verify": "node scripts/verify-electron-build.mjs",
-    "electron:preview": "electron-vite preview",
-    "electron:dist": "electron-vite build && electron-builder",
-    "electron:dist:mac": "electron-vite build && electron-builder --mac",
-    "electron:dist:win": "electron-vite build && electron-builder --win",
-    "electron:dist:linux": "electron-vite build && electron-builder --linux"
-  },
-  "build": {
-    "appId": "org.maibot.dashboard",
-    "productName": "MaiBot Dashboard",
-    "directories": {
-      "output": "dist-electron",
-      "buildResources": "electron/resources"
-    },
-    "files": [
-      "out/**/*",
-      "package.json"
-    ],
-    "mac": {
-      "category": "public.app-category.utilities",
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
-      "icon": "electron/resources/icon.icns",
-      "darkModeSupport": true
-    },
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "electron/resources/icon.ico"
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "electron/resources/icon.png",
-      "category": "Utility"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
-    },
-    "dmg": {
-      "contents": [
-        {
-          "x": 130,
-          "y": 220
-        },
-        {
-          "x": 410,
-          "y": 220,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ]
-    }
+    "typecheck": "tsc -p tsconfig.app.json --noEmit --incremental false && tsc -p tsconfig.node.json --noEmit --incremental false && tsc -p tsconfig.vitest.json --noEmit --incremental false"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",
@@ -141,7 +63,6 @@
     "cmdk": "^1.1.1",
     "date-fns": "^4.1.0",
     "i18next": "^25.8.13",
-    "i18next-browser-languagedetector": "^8.2.1",
     "idb": "^8.0.3",
     "katex": "^0.16.27",
     "lucide-react": "^0.556.0",
@@ -150,9 +71,7 @@
     "react-day-picker": "^9.12.0",
     "react-dom": "^19.2.1",
     "react-i18next": "^16.5.4",
-    "react-joyride": "3.0.0-7",
     "react-markdown": "^10.1.0",
-    "reactflow": "^11.11.4",
     "recharts": "3.5.1",
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
@@ -174,10 +93,6 @@
     "@vitejs/plugin-react": "^5.1.2",
     "@vitest/coverage-v8": "4.1.11",
     "@vitest/ui": "4.1.11",
-    "electron": "^40.10.6",
-    "electron-builder": "^26.15.3",
-    "electron-store": "11.0.2",
-    "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.0.1",

@@ -20,9 +20,7 @@ def get_config() -> WebRuntimeConfig:
 
 
 def get_service() -> WebSearchService:
-    from src.mcp_module.service import get_mcp_service
-
-    return WebSearchService(get_mcp_service())
+    return WebSearchService()
 
 
 async def call(plugin_id: str, capability: str, args: Dict[str, Any]) -> Dict[str, Any]:

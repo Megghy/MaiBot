@@ -1,38 +1,30 @@
 ﻿"""reply 工具适配与共用回复执行服务。"""
 
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-import asyncio
 import json
 import traceback
 
 from src.chat.replyer.replyer_manager import replyer_manager
 from src.chat.message_receive.message import SessionMessage
 from src.chat.utils.utils import is_bot_self
-from src.cli.maisaka_cli_sender import CLI_PLATFORM_NAME, render_cli_message
 from src.common.data_models.message_component_data_model import TextComponent
 from src.common.data_models.reply_generation_data_models import ReplyGenerationResult, build_reply_monitor_detail
 from src.common.logger import get_logger
 from src.config import config as config_module
 from src.core.tooling import ToolAvailabilityContext, ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
-from src.maisaka.focus import focus_mode_manager
 from src.maisaka.quote import decide_quote
 from src.maisaka.context.message_adapter import build_visible_text_from_sequence, parse_speaker_content
 from src.maisaka.context.message_id_alias import to_display_message_id
 from src.maisaka.context.messages import LLMContextMessage, SessionBackedMessage
 from src.maisaka.context.planner_messages import extract_quote_ids_from_message_sequence
-from src.plugin_runtime.host.message_utils import PluginMessageUtils
-from src.plugin_runtime.host.reply_extensions import ReplyExtensionExecution, build_reply_extensions_schema
 from src.services import send_service
 
-from .context import BuiltinToolRuntimeContext, PostProcessedReplyMessage
-
-if TYPE_CHECKING:
-    from src.maisaka.reply_supplement import ReplySupplement
+from .context import BuiltinToolRuntimeContext
 
 logger = get_logger("maisaka_builtin_reply")
-_REPLY_TOOL_INTERNAL_ARGUMENTS = {"msg_id", "_reply_id", "_plugin_reply_prompt", "_context_message_ids"}
+_REPLY_TOOL_INTERNAL_ARGUMENTS = {"msg_id", "_plugin_reply_prompt", "_context_message_ids"}
 _DUPLICATE_TARGET_REPLY_REMINDER_ARG = "_duplicate_target_reply_reminder"
 _DUPLICATE_TARGET_REPLY_REMINDER_TEMPLATE = (
     "你刚刚已经回复过这条消息，你刚刚的发言是：“{previous_reply}”\n"
@@ -86,7 +78,6 @@ async def _invoke_before_post_process_hook(
     post_process_options = {
         "skip_post_process": False,
         "enable_splitter": True,
-        "enable_chinese_typo": True,
     }
     before_post_process_result = await tool_ctx.get_runtime_manager().invoke_hook(
         "maisaka.reply.before_post_process",
@@ -151,12 +142,6 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
         },
         "default": [],
     }
-    if config_module.global_config.emoji.use_new_send_logic:
-        properties["attach_emoji"] = {
-            "type": "integer",
-            "minimum": 0,
-            "description": "可选。从 show_emoji_list 的拼图选择一个表情包，填写图片序号，在文字后发送；0 或不填表示不发送表情包。",
-        }
     if config_module.global_config.chat.enable_reply_at and context is not None and context.is_group_chat:
         properties["attach_at"] = {
             "type": "array",
@@ -164,10 +149,6 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
             "items": {"type": "string"},
             "default": [],
         }
-
-    extension_schema = build_reply_extensions_schema(context)
-    if extension_schema is not None:
-        properties["plugin_options"] = extension_schema
 
     return ToolSpec(
         name="reply",
@@ -182,25 +163,17 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
     )
 
 
-def _build_monitor_metadata(reply_result: ReplyGenerationResult, reply_id: str = "") -> Dict[str, object]:
+def _build_monitor_metadata(reply_result: ReplyGenerationResult) -> Dict[str, object]:
     """从 reply 结果中提取统一监控详情。"""
 
     monitor_detail = reply_result.monitor_detail
-    metadata: Dict[str, object] = {"reply_id": reply_id} if reply_id else {}
-    supplement_detail = reply_result.metrics.extra.get("reply_supplement")
+    metadata: Dict[str, object] = {}
     unified_tool_calls = reply_result.metrics.extra.get("unified_tool_calls")
     if unified_tool_calls:
         monitor_detail = dict(monitor_detail or {})
         monitor_detail["extra_sections"] = [
             *(monitor_detail.get("extra_sections") or []),
             {"title": "统一回复工具调用", "content": json.dumps(unified_tool_calls, ensure_ascii=False, indent=2)},
-        ]
-    if isinstance(supplement_detail, dict):
-        metadata["reply_supplement"] = supplement_detail
-        monitor_detail = dict(monitor_detail)
-        monitor_detail["extra_sections"] = [
-            *monitor_detail.get("extra_sections", []),
-            {"title": "回复补充编排", "content": json.dumps(supplement_detail, ensure_ascii=False, indent=2)},
         ]
     if isinstance(monitor_detail, dict):
         metadata["monitor_detail"] = monitor_detail
@@ -255,7 +228,7 @@ async def _resolve_reply_quote(
         config_module.global_config.chat.reply_style.group_quote_frequency if stream.is_group_session
         else config_module.global_config.chat.reply_style.private_quote_frequency
     )
-    if frequency == "never" or stream.platform == CLI_PLATFORM_NAME:
+    if frequency == "never":
         return False, 0.0
     bot_user_id = str(stream.account_id or "").strip()
     if not bot_user_id:
@@ -396,27 +369,13 @@ async def execute_reply(
     *,
     call_id: str,
     target_message: Optional[SessionMessage] = None,
-    supplement_runner: Optional[Callable[[], Awaitable["ReplySupplement"]]] = None,
 ) -> ToolExecutionResult:
-    """共用回复执行入口，保留附件、插件扩展、Hook 和发送统计。
-
-    普通 Planner 直接调用；Focus 的 reply 工具经参数解包后调用同一入口。
-    target_message 可传入请求前固定的真实消息，避免生成期间历史变化影响引用目标。
-    supplement_runner 在正文生成时并行运行；两者完成并校验后才开始发送。
-    """
+    """共用回复执行入口，保留附件、Hook 和发送统计。"""
+    del call_id
 
     invocation_arguments = deepcopy(arguments)
-    unified_mode = (
-        bool(invocation_arguments.get("_unified_tool_mode"))
-        and supplement_runner is None
-        and not focus_mode_manager.is_enabled_for_session(
-            tool_ctx.runtime.session_id,
-            is_group_chat=tool_ctx.runtime.chat_stream.is_group_session,
-        )
-    )
+    unified_mode = bool(invocation_arguments.get("_unified_tool_mode"))
     invocation_arguments.pop("reply_style", None)
-    if type(invocation_arguments.get("attach_emoji")) is int and invocation_arguments["attach_emoji"] == 0:
-        invocation_arguments.pop("attach_emoji")
     raw_reply_reference = invocation_arguments.get("reply_reference")
     if raw_reply_reference is not None and not isinstance(raw_reply_reference, str):
         return tool_ctx.build_failure_result(
@@ -427,10 +386,6 @@ async def execute_reply(
     target_message_id = str(invocation_arguments.get("msg_id") or "").strip()
     if invocation_arguments.get("attach_at") and not config_module.global_config.chat.enable_reply_at:
         return tool_ctx.build_failure_result("reply", "回复时 @ 用户已关闭，不能使用 attach_at。")
-    if invocation_arguments.get("attach_emoji") is not None and not config_module.global_config.emoji.use_new_send_logic:
-        return tool_ctx.build_failure_result(
-            "reply", "新表情包发送逻辑未开启，请使用 send_emoji 工具。"
-        )
     reply_tool_args = {
         key: value
         for key, value in invocation_arguments.items()
@@ -463,32 +418,6 @@ async def execute_reply(
             f"未找到要回复的目标消息，msg_id={to_display_message_id(target_message_id)}",
         )
 
-    extension_execution = ReplyExtensionExecution(
-        context=ToolAvailabilityContext(
-            session_id=tool_ctx.runtime.session_id,
-            stream_id=tool_ctx.runtime.session_id,
-            platform=tool_ctx.runtime.chat_stream.platform,
-        ),
-        reply_message_id=target_message_id,
-        call_id=call_id,
-    )
-    if invocation_arguments.get("plugin_options"):
-        extension_execution.context.is_group_chat = tool_ctx.runtime.chat_stream.is_group_session
-        extension_execution.context.group_id = tool_ctx.runtime.chat_stream.group_id
-        extension_execution.context.user_id = tool_ctx.runtime.chat_stream.user_id
-    try:
-        await extension_execution.prepare(invocation_arguments.get("plugin_options", {}))
-    except Exception as exc:
-        logger.exception(f"{tool_ctx.runtime.log_prefix} 准备插件回复扩展失败: {exc}")
-        return tool_ctx.build_failure_result(
-            "reply", f"准备插件回复扩展失败：{exc}",
-            metadata={"reply_id": extension_execution.reply_id},
-        )
-    if extension_execution.targets:
-        reply_tool_args["plugin_options"] = deepcopy(extension_execution.parameters)
-        reply_tool_args["_reply_id"] = extension_execution.reply_id
-        reply_tool_args["_plugin_reply_prompt"] = extension_execution.extra_prompt
-
     try:
         replyer = replyer_manager.get_replyer(
             chat_stream=tool_ctx.runtime.chat_stream,
@@ -501,7 +430,6 @@ async def execute_reply(
         return tool_ctx.build_failure_result(
             "reply",
             "获取 Maisaka 回复生成器时发生异常。",
-            metadata={"reply_id": extension_execution.reply_id},
         )
 
     if replyer is None:
@@ -509,7 +437,6 @@ async def execute_reply(
         return tool_ctx.build_failure_result(
             "reply",
             "Maisaka 回复生成器当前不可用。",
-            metadata={"reply_id": extension_execution.reply_id},
         )
 
     raw_context_ids = invocation_arguments.get("_context_message_ids")
@@ -518,24 +445,14 @@ async def execute_reply(
         if isinstance(raw_context_ids, (list, tuple, set)) and raw_context_ids
         else None
     )
-    replyer_chat_history = list(tool_ctx.runtime._chat_history)
-    if unified_mode or config_module.global_config.debug.replyer_retro_prompt:
-        replyer_chat_history = await tool_ctx.runtime.build_retro_reply_history(
-            allowed_message_ids=allowed_message_ids,
-        )
-    elif allowed_message_ids is not None:
-        replyer_chat_history = [
-            msg for msg in replyer_chat_history if getattr(msg, "message_id", None) in allowed_message_ids
-        ]
-    # 并行编排的引用目标尚未确定，不能把请求快照的最后一条消息强制指定为正文回复对象。
-    previous_target_reply = (
-        _find_recent_reply_to_target(replyer_chat_history, target_message_id) if supplement_runner is None else ""
+    replyer_chat_history = await tool_ctx.runtime.build_retro_reply_history(
+        allowed_message_ids=allowed_message_ids,
     )
+    previous_target_reply = _find_recent_reply_to_target(replyer_chat_history, target_message_id)
     if previous_target_reply:
         reply_tool_args = _with_duplicate_target_reply_reminder(reply_tool_args, previous_target_reply)
-    supplement: Optional["ReplySupplement"] = None
     try:
-        tool_ctx.runtime._update_stage_status("Replyer", "生成可见回复及富文本编排" if supplement_runner else "生成可见回复")
+        tool_ctx.runtime._update_stage_status("Replyer", "生成可见回复")
         unified_session = None
         if unified_mode:
             from src.maisaka.unified_tools import UnifiedToolSession
@@ -544,7 +461,7 @@ async def execute_reply(
         generation_kwargs = {
             "reply_reason": "",
             "stream_id": tool_ctx.runtime.session_id,
-            "reply_message": target_message if supplement_runner is None else None,
+            "reply_message": target_message,
             "chat_history": replyer_chat_history,
             "image_recognition_refresher": lambda history: (
                 tool_ctx.runtime._reasoning_engine._refresh_chat_history_visual_placeholders(
@@ -557,36 +474,21 @@ async def execute_reply(
         }
         if unified_mode:
             generation_kwargs["unified_tool_session"] = unified_session
-        generation = replyer.generate_reply_with_context(**generation_kwargs)
-        if supplement_runner is None:
-            success, reply_result = await generation
-        else:
-            # 明确收回另一分支：失败或取消后不能遗留仍在生成的后台任务。
-            tasks = [asyncio.create_task(generation), asyncio.create_task(supplement_runner())]
-            try:
-                generation_result, supplement = await asyncio.gather(*tasks)
-                success, reply_result = generation_result
-            finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-            reply_result.metrics.extra["reply_supplement"] = supplement.metadata
+        success, reply_result = await replyer.generate_reply_with_context(**generation_kwargs)
     except Exception as exc:
         logger.exception(
             f"{tool_ctx.runtime.log_prefix} 回复生成器执行异常: 目标消息编号={target_message_id} 异常={exc}"
         )
         return tool_ctx.build_failure_result(
             "reply",
-            f"生成可见回复或补充内容时发生异常：{type(exc).__name__}: {exc}",
-            metadata={"reply_id": extension_execution.reply_id},
+            f"生成可见回复时发生异常：{type(exc).__name__}: {exc}",
         )
 
     reply_text = reply_result.completion.response_text.strip() if success else ""
 
     if bool(reply_result.metrics.extra.get("abstained_by_tool")) or reply_text.upper() in {"[PASS]", "PASS"}:
         reply_result.monitor_detail = build_reply_monitor_detail(reply_result)
-        reply_metadata = _build_monitor_metadata(reply_result, extension_execution.reply_id)
+        reply_metadata = _build_monitor_metadata(reply_result)
         reply_metadata["abstained"] = True
         reply_metadata["send_results"] = []
         logger.info(
@@ -602,7 +504,7 @@ async def execute_reply(
 
     if not reply_text:
         reply_result.monitor_detail = build_reply_monitor_detail(reply_result)
-        reply_metadata = _build_monitor_metadata(reply_result, extension_execution.reply_id)
+        reply_metadata = _build_monitor_metadata(reply_result)
         logger.warning(
             f"{tool_ctx.runtime.log_prefix} 回复生成器返回空文本: "
             f"目标消息编号={target_message_id} 错误信息={reply_result.error_message!r}"
@@ -612,16 +514,6 @@ async def execute_reply(
             "生成可见回复失败。",
             metadata=reply_metadata,
         )
-
-    if supplement is not None:
-        # msg_id 只决定发送时的引用；正文仍根据 Planner 指导生成，不等待补充器。
-        if supplement.quote_message is not None:
-            target_message = supplement.quote_message
-            target_message_id = target_message.message_id
-            invocation_arguments["msg_id"] = target_message_id
-            extension_execution.reply_message_id = target_message_id
-        reply_tool_args["reply_supplement"] = supplement.plan.model_dump()
-        invocation_arguments["reply_supplement"] = supplement.plan.model_dump()
 
     try:
         reply_text, post_process_options = await _invoke_before_post_process_hook(
@@ -635,7 +527,6 @@ async def execute_reply(
         post_process_options = {
             "skip_post_process": False,
             "enable_splitter": True,
-            "enable_chinese_typo": True,
         }
 
     if not reply_text:
@@ -644,66 +535,32 @@ async def execute_reply(
         return tool_ctx.build_failure_result(
             "reply",
             "回复文本后处理前 Hook 返回了空回复。",
-            metadata=_build_monitor_metadata(reply_result, extension_execution.reply_id),
+            metadata=_build_monitor_metadata(reply_result),
         )
 
     try:
         reply_items = await tool_ctx.post_process_reply_message_items_async(
             reply_text,
-            invocation_arguments if supplement is None else None,
+            invocation_arguments,
             **post_process_options,
         )
-        if supplement is not None:
-            reply_items = supplement.compose(reply_items)
     except Exception as exc:
         reply_result.completion.response_text = reply_text
         reply_result.monitor_detail = build_reply_monitor_detail(reply_result)
-        reply_metadata = _build_monitor_metadata(reply_result, extension_execution.reply_id)
+        reply_metadata = _build_monitor_metadata(reply_result)
         logger.exception(f"{tool_ctx.runtime.log_prefix} 解析回复附件失败: {exc}")
         return tool_ctx.build_failure_result(
             "reply",
             f"解析回复附件失败：{exc}",
             metadata=reply_metadata,
         )
-    if extension_execution.targets:
-        try:
-            # 序列化可能读取图片库和文件，放到线程中；整组消息只在发送前转换一次。
-            serialized = await asyncio.to_thread(
-                lambda: [
-                    {
-                        "segments": PluginMessageUtils._message_sequence_to_dict(item.sequence),
-                        "quote_previous": item.quote_previous,
-                    }
-                    for item in reply_items
-                ]
-            )
-            transformed = await extension_execution.transform(reply_text, serialized)
-            reply_items = await asyncio.to_thread(
-                lambda: [
-                    PostProcessedReplyMessage(
-                        sequence=PluginMessageUtils._message_sequence_from_dict(item["segments"]),
-                        quote_previous=item["quote_previous"],
-                    )
-                    for item in transformed
-                ]
-            )
-            extension_execution.ensure_active()
-        except Exception as exc:
-            logger.exception(f"{tool_ctx.runtime.log_prefix} 插件回复扩展处理失败: {exc}")
-            return tool_ctx.build_failure_result(
-                "reply", f"插件回复扩展处理失败：{exc}",
-                metadata=_build_monitor_metadata(reply_result, extension_execution.reply_id),
-            )
     reply_sequences = [item.sequence for item in reply_items]
     reply_segments = [build_visible_text_from_sequence(sequence) for sequence in reply_sequences]
     combined_reply_text = "".join(reply_segments)
     reply_result.completion.response_text = combined_reply_text
     reply_result.text_fragments = reply_segments
     reply_result.monitor_detail = build_reply_monitor_detail(reply_result)
-    reply_metadata = _build_monitor_metadata(reply_result, extension_execution.reply_id)
-    if extension_execution.targets:
-        reply_metadata["reply_extensions"] = list(extension_execution.parameters)
-    # 旧链路按首段正文与当前聊天情境抽样一次；补充器明确选定的引用挂在首段正文上。
+    reply_metadata = _build_monitor_metadata(reply_result)
     first_reply_index = next(
         (index for index, sequence in enumerate(reply_sequences)
          if any(isinstance(c, TextComponent) and c.text.strip() for c in sequence.components)), 0,
@@ -712,12 +569,7 @@ async def execute_reply(
         "".join(c.text for c in reply_sequences[first_reply_index].components if isinstance(c, TextComponent))
         if reply_sequences else ""
     )
-    if supplement is None:
-        set_quote, quote_probability = await _resolve_reply_quote(tool_ctx, first_text, target_message)
-    else:
-        set_quote, quote_probability = supplement.quote_message is not None, None
-        reply_metadata["reply_supplement"] = supplement.metadata
-    # 旧链路保留群聊/私聊的三档抽样；补充器在解析编排时同样遵守「不引用」设置。
+    set_quote, quote_probability = await _resolve_reply_quote(tool_ctx, first_text, target_message)
     effective_set_quote = set_quote
     if quote_probability is not None:
         reply_metadata["quote_probability"] = quote_probability
@@ -728,71 +580,58 @@ async def execute_reply(
     reply_metadata["send_results"] = send_results
     try:
         sent = False
-        if tool_ctx.runtime.chat_stream.platform == CLI_PLATFORM_NAME:
-            for index, segment in enumerate(reply_segments):
-                render_cli_message(segment)
-                send_results.append(
-                    _build_send_result(
-                        index=index,
-                        segment=segment,
-                        set_quote=effective_set_quote if index == first_reply_index else False,
-                        success=True,
-                    )
-                )
-            sent = True
-        else:
-            previous_sent_message = None
-            for index, reply_item in enumerate(reply_items):
-                reply_sequence = reply_item.sequence
-                segment = reply_segments[index]
-                segment_set_quote, segment_reply_message = _resolve_segment_reply_context(
-                    index=index,
-                    quote_previous=reply_item.quote_previous and (
-                        (
-                            config_module.global_config.chat.reply_style.group_quote_frequency
-                            if tool_ctx.runtime.chat_stream.is_group_session
-                            else config_module.global_config.chat.reply_style.private_quote_frequency
-                        ) != "never"
-                    ),
-                    effective_set_quote=effective_set_quote,
-                    target_message=target_message,
-                    previous_sent_message=previous_sent_message,
-                    first_reply_index=first_reply_index,
-                )
-                sent_message = await send_service._send_to_target_with_message(
-                    message_sequence=reply_sequence,
-                    stream_id=tool_ctx.runtime.session_id,
-                    processed_plain_text=segment,
-                    set_reply=segment_set_quote,
-                    reply_message=segment_reply_message,
-                    typing=index > 0,
-                    sync_to_maisaka_history=True,
-                    maisaka_source_kind="guided_reply",
-                )
-                sent = sent_message is not None
-                if not sent:
-                    send_results.append(
-                        _build_send_result(
-                            index=index,
-                            segment=segment,
-                            set_quote=segment_set_quote,
-                            success=False,
-                        )
-                    )
-                    break
-                sent_message_id = sent_message.message_id.strip()
-                if sent_message_id:
-                    sent_message_ids.append(sent_message_id)
+        previous_sent_message = None
+        for index, reply_item in enumerate(reply_items):
+            reply_sequence = reply_item.sequence
+            segment = reply_segments[index]
+            segment_set_quote, segment_reply_message = _resolve_segment_reply_context(
+                index=index,
+                quote_previous=reply_item.quote_previous and (
+                    (
+                        config_module.global_config.chat.reply_style.group_quote_frequency
+                        if tool_ctx.runtime.chat_stream.is_group_session
+                        else config_module.global_config.chat.reply_style.private_quote_frequency
+                    ) != "never"
+                ),
+                effective_set_quote=effective_set_quote,
+                target_message=target_message,
+                previous_sent_message=previous_sent_message,
+                first_reply_index=first_reply_index,
+            )
+            sent_message = await send_service._send_to_target_with_message(
+                message_sequence=reply_sequence,
+                stream_id=tool_ctx.runtime.session_id,
+                processed_plain_text=segment,
+                set_reply=segment_set_quote,
+                reply_message=segment_reply_message,
+                typing=index > 0,
+                sync_to_maisaka_history=True,
+                maisaka_source_kind="guided_reply",
+            )
+            sent = sent_message is not None
+            if not sent:
                 send_results.append(
                     _build_send_result(
                         index=index,
                         segment=segment,
                         set_quote=segment_set_quote,
-                        success=True,
-                        message_id=sent_message_id,
+                        success=False,
                     )
                 )
-                previous_sent_message = sent_message
+                break
+            sent_message_id = sent_message.message_id.strip()
+            if sent_message_id:
+                sent_message_ids.append(sent_message_id)
+            send_results.append(
+                _build_send_result(
+                    index=index,
+                    segment=segment,
+                    set_quote=segment_set_quote,
+                    success=True,
+                    message_id=sent_message_id,
+                )
+            )
+            previous_sent_message = sent_message
     except Exception:
         logger.exception(f"{tool_ctx.runtime.log_prefix} 发送文字消息时发生异常，目标消息编号={target_message_id}")
         return tool_ctx.build_failure_result(
@@ -825,8 +664,6 @@ async def execute_reply(
         target_user_name = target_user_info.user_cardname or target_user_info.user_nickname or target_user_info.user_id
         reply_receipt = f'"{bot_name}"已生成并向"{target_user_name}"发送了回复"{combined_reply_text}"'
 
-    if tool_ctx.runtime.chat_stream.platform == CLI_PLATFORM_NAME:
-        tool_ctx.append_guided_reply_to_chat_history(combined_reply_text)
     tool_ctx.runtime.record_planner_reply()
     return tool_ctx.build_success_result(
         "reply",

@@ -18,7 +18,6 @@ from src.config.config import global_config
 from src.core.announcement_manager import global_announcement_manager
 from src.core.local_operator import (
     has_command_permission,
-    has_plugin_management_permission,
     is_local_operator,
     is_plugin_relayed,
 )
@@ -543,10 +542,13 @@ class ChatBot:
             message.platform,
             message.message_info.additional_config,
         )
-        if not has_plugin_management_permission(
+        if not has_command_permission(
+            f"core.{command.lstrip('/')}",
             message.platform,
             message.message_info.user_info.user_id,
+            message.session_id,
             global_config.plugin.permission,
+            global_config.plugin.command_permissions,
             local_operator=message_is_local_operator,
             relayed_by_plugin=is_plugin_relayed(message.message_info.additional_config),
         ):

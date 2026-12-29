@@ -46,6 +46,7 @@ import {
   getEmojiList,
   getEmojiStats,
   registerEmoji,
+  updateEmoji,
 } from '@/lib/emoji-api'
 import { cn } from '@/lib/utils'
 import type { Emoji, EmojiStats } from '@/types/emoji'
@@ -244,6 +245,26 @@ export function EmojiManagementPage({ browserHeader }: { browserHeader?: ReactNo
     banMutation.mutate(emoji)
   }
 
+  // 行内快速更新描述
+  const handleQuickUpdateDescription = async (emoji: Emoji, description: string) => {
+    try {
+      await updateEmoji(emoji.id, { description })
+      toast({ title: '已更新描述' })
+      refreshData()
+    } catch (error) {
+      toast({
+        title: '更新描述失败',
+        description: error instanceof Error ? error.message : '请稍后重试',
+        variant: 'destructive',
+      })
+      throw error
+    }
+  }
+
+  const handleTagClick = (tag: string) => {
+    list.setSearchInput(tag)
+  }
+
   // 批量删除（失败由全局 mutation 错误 toast 呈现）
   const batchDeleteMutation = useMutation({
     mutationFn: (emojiIds: number[]) => batchDeleteEmojis(emojiIds),
@@ -324,6 +345,8 @@ export function EmojiManagementPage({ browserHeader }: { browserHeader?: ReactNo
           onRegister={handleRegister}
           onBan={handleBan}
           onDelete={handleDelete}
+          onTagClick={handleTagClick}
+          onQuickUpdateDescription={handleQuickUpdateDescription}
           onUpload={() => setUploadDialogOpen(true)}
           onOpenCache={() => setCacheOpen(true)}
           error={list.isError ? list.error?.message : undefined}
@@ -443,6 +466,7 @@ export function EmojiManagementPage({ browserHeader }: { browserHeader?: ReactNo
         emoji={selectedEmoji}
         open={detailDialogOpen}
         onOpenChange={setDetailDialogOpen}
+        onTagClick={handleTagClick}
         actions={
           isMobile && selectedEmoji ? (
             <div className="grid w-full grid-cols-2 gap-2">

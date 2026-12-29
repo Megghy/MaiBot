@@ -10,12 +10,10 @@ import * as configSearchNavigation from '@/lib/config-search-navigation'
 
 const toastMock = vi.fn()
 const routeState = vi.hoisted(() => ({ searchStr: '' }))
-const tourState = vi.hoisted(() => ({ startTour: vi.fn() }))
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
-  localStorage.removeItem('model-assignment-tour-entry-dismissed')
   modelListCache.clear()
 })
 
@@ -33,15 +31,6 @@ vi.mock('@/lib/restart-context', () => ({
   useRestart: () => ({ isRestarting: false, triggerRestart: vi.fn() }),
 }))
 vi.mock('@/components/restart-overlay', () => ({ RestartOverlay: () => null }))
-
-// 仅 stub useModelTour（页面只取 startTour/isRunning），保留 useModelAutoSave/useModelFetcher 真实
-vi.mock('../model/hooks', async (importActual) => {
-  const actual = await importActual<typeof import('../model/hooks')>()
-  return {
-    ...actual,
-    useModelTour: () => ({ startTour: tourState.startTour, isRunning: false, stepIndex: 0 }),
-  }
-})
 
 vi.mock('@/lib/config-api', () => ({
   getBotConfigCached: async () => ({ visual: { planner_mode: 'auto', replyer_mode: 'auto' } }),
@@ -99,7 +88,7 @@ vi.mock('../modelProvider/ProviderForm', () => ({
 
 function baseConfig() {
   return {
-    models: [{ name: 'gpt-4', model_identifier: 'gpt-4', api_provider: 'openai' }],
+    models: [{ name: 'gpt-4', model_identifier: 'gpt-4', model_type: 'llm', api_provider: 'openai' }],
     api_providers: [
       {
         name: 'openai',
@@ -166,6 +155,7 @@ function makeModels(count: number, provider = 'openai') {
   return Array.from({ length: count }, (_, index) => ({
     name: `model-${String(index).padStart(2, '0')}`,
     model_identifier: `id-${index}`,
+    model_type: 'llm',
     api_provider: provider,
     price_in: 1,
     price_out: 2,
@@ -661,8 +651,8 @@ describe('ModelConfigPage 特征化', () => {
     const filteredConfig = {
       ...baseConfig(),
       models: [
-        { name: 'gpt-4', model_identifier: 'gpt-4', api_provider: 'openai' },
-        { name: 'local-model', model_identifier: 'local-model', api_provider: 'ollama' },
+        { name: 'gpt-4', model_identifier: 'gpt-4', model_type: 'llm', api_provider: 'openai' },
+        { name: 'local-model', model_identifier: 'local-model', model_type: 'llm', api_provider: 'ollama' },
       ],
       api_providers: [
         ...baseConfig().api_providers,
@@ -895,18 +885,8 @@ describe('ModelConfigPage 特征化', () => {
     )
   })
 
-  it('关闭新手引导后写入本地标记且不再展示', async () => {
-    const user = userEvent.setup()
+  it('不渲染已退役的新手引导横幅', async () => {
     await renderModelPage()
-    expect(screen.getByText(/新手引导/)).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: '关闭' }))
-    expect(screen.queryByText(/新手引导/)).not.toBeInTheDocument()
-    expect(localStorage.getItem('model-assignment-tour-entry-dismissed')).toBe('true')
-
-    cleanup()
-    render(<ModelConfigPage />)
-    await screen.findByRole('tab', { name: '模型设置' })
     expect(screen.queryByText(/新手引导/)).not.toBeInTheDocument()
   })
 
@@ -1411,6 +1391,7 @@ describe('ModelConfigPage 特征化', () => {
         {
           name: 'gpt-4',
           model_identifier: 'gpt-4',
+          model_type: 'llm',
           api_provider: 'openai',
           visual: true,
           cache_price_in: 0.4,
@@ -1542,8 +1523,8 @@ describe('ModelConfigPage 特征化', () => {
     const twoProviderConfig = {
       ...baseConfig(),
       models: [
-        { name: 'gpt-4', model_identifier: 'gpt-4', api_provider: 'openai' },
-        { name: 'local-model', model_identifier: 'local-model', api_provider: 'ollama' },
+        { name: 'gpt-4', model_identifier: 'gpt-4', model_type: 'llm', api_provider: 'openai' },
+        { name: 'local-model', model_identifier: 'local-model', model_type: 'llm', api_provider: 'ollama' },
       ],
       api_providers: [
         ...baseConfig().api_providers,
@@ -1669,12 +1650,5 @@ describe('ModelConfigPage 特征化', () => {
         value: originalVisualViewport,
       })
     }
-  })
-
-  it('点击新手引导入口会启动引导', async () => {
-    const user = userEvent.setup()
-    await renderModelPage()
-    await user.click(screen.getByRole('button', { name: '开始引导' }))
-    expect(tourState.startTour).toHaveBeenCalled()
   })
 })

@@ -16,7 +16,7 @@ from src.chat.message_receive.chat_manager import chat_manager as core_chat_mana
 from src.chat.message_receive.message import SessionMessage
 from src.chat.utils.utils import is_bot_self
 from src.common.database.database import get_db_session
-from src.common.database.database_model import ChatSession, Messages, PersonInfo
+from src.common.database.database_model import ChatSession, Messages
 from src.common.logger import get_logger
 from src.common.message_repository import find_messages
 from src.config.config import global_config
@@ -664,31 +664,51 @@ def build_chat_client_capabilities(client_info: Optional[Dict[str, Any]] = None)
     }
 
 
-def get_person_by_person_id(person_id: str) -> Optional[PersonInfo]:
-    """根据人物 ID 查询人物信息。
+@dataclass
+class VirtualPersonSummary:
+    """从近期消息推导的虚拟身份人物摘要（不依赖已废弃的 PersonInfo 表）。"""
 
-    Args:
-        person_id: 人物 ID。
+    person_id: str
+    platform: str
+    user_id: str
+    user_nickname: str
+    person_name: Optional[str] = None
 
-    Returns:
-        Optional[PersonInfo]: 查到时返回人物信息。
-    """
+
+def get_person_by_person_id(person_id: str) -> Optional[VirtualPersonSummary]:
+    """根据人物 ID（`platform:user_id` 或 `user_id`）从消息表查询发言人信息。"""
+    normalized = str(person_id or "").strip()
+    if not normalized:
+        return None
+    platform_filter: Optional[str] = None
+    user_id_filter = normalized
+    if ":" in normalized:
+        platform_part, user_part = normalized.split(":", 1)
+        if platform_part.strip() and user_part.strip():
+            platform_filter = platform_part.strip()
+            user_id_filter = user_part.strip()
+
     with get_db_session(auto_commit=False) as session:
-        statement = select(PersonInfo).where(col(PersonInfo.person_id) == person_id).limit(1)
-        return session.exec(statement).first()
+        statement = select(Messages).where(col(Messages.user_id) == user_id_filter)
+        if platform_filter:
+            statement = statement.where(col(Messages.platform) == platform_filter)
+        row = session.exec(statement.order_by(col(Messages.timestamp).desc()).limit(1)).first()
+        if row is None:
+            return None
+        display_name = str(row.user_cardname or row.user_nickname or row.user_id).strip()
+        return VirtualPersonSummary(
+            person_id=f"{row.platform}:{row.user_id}",
+            platform=row.platform,
+            user_id=row.user_id,
+            user_nickname=str(row.user_nickname or row.user_id),
+            person_name=display_name or None,
+        )
 
 
-def build_virtual_identity_config(person: PersonInfo, group_id: str, group_name: str) -> VirtualIdentityConfig:
-    """根据人物信息构建虚拟身份配置。
-
-    Args:
-        person: 人物信息对象。
-        group_id: 逻辑群组 ID。
-        group_name: 逻辑群组名称。
-
-    Returns:
-        VirtualIdentityConfig: 虚拟身份配置对象。
-    """
+def build_virtual_identity_config(
+    person: VirtualPersonSummary, group_id: str, group_name: str
+) -> VirtualIdentityConfig:
+    """根据人物摘要构建虚拟身份配置。"""
     return VirtualIdentityConfig(
         enabled=True,
         platform=person.platform,

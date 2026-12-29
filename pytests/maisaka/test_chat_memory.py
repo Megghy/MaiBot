@@ -767,7 +767,7 @@ async def test_host_wiring_routes_to_chat_memory_when_enabled(monkeypatch):
     )
     monkeypatch.setattr(hi_module, "find_messages", lambda **kwargs: [anchor])
     injector = hi_module.HeuristicMemoryInjector()
-    monkeypatch.setattr(injector, "_build_self_reply_history_section", lambda ctx: "")
+    monkeypatch.setattr(injector, "_build_self_reply_history_section", AsyncMock(return_value=""))
     recall_msg = await injector.build_injection_message(session_id=SID, anchor_message=anchor, source_messages=[anchor])
     assert "爬山忘带鞋" in recall_msg
     recall_mock.assert_awaited_once()

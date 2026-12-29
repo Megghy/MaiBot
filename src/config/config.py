@@ -14,9 +14,6 @@ from src.common.i18n import t
 from src.common.logger import get_logger
 from src.common.http_service.config import HTTPConfig
 from src.common.version import read_project_version
-from src.agent.config import AgentConfig
-from src.computer.config import ComputerConfig
-from src.desktop_pet.config import DesktopPetConfig
 from src.files.config import FilesConfig
 from src.web_search.config import WebConfig, resolve_image_search_config, resolve_web_search_config
 
@@ -37,21 +34,17 @@ from .official_configs import (
     CapabilitiesConfig,
     ChatConfig,
     ChatMemoryConfig,
-    ChineseTypoConfig,
     DebugConfig,
     EmojiConfig,
     ExperimentalConfig,
-    KeywordReactionConfig,
     LogConfig,
     MaimMessageConfig,
-    MCPConfig,
     MessageReceiveConfig,
     PersonalityConfig,
     PluginConfig,
     PluginRuntimeConfig,
     ResponsePostProcessConfig,
     ResponseSplitterConfig,
-    TelemetryConfig,
     VisualConfig,
     VoiceConfig,
     WebUIConfig,
@@ -98,15 +91,6 @@ class _ReloadCallbackRegistration:
 class Config(ConfigBase):
     """总配置类"""
 
-    agent: AgentConfig = Field(default_factory=AgentConfig)
-    """统一独立 Agent 配置"""
-
-    computer: ComputerConfig = Field(default_factory=ComputerConfig)
-    """共享沙盒电脑配置"""
-
-    desktop_pet: DesktopPetConfig = Field(default_factory=DesktopPetConfig)
-    """内置桌宠配置"""
-
     http: HTTPConfig = Field(default_factory=HTTPConfig)
     """共享后端 HTTP 监听配置"""
 
@@ -143,20 +127,11 @@ class Config(ConfigBase):
     emoji: EmojiConfig = Field(default_factory=EmojiConfig)
     """表情包配置类"""
 
-    keyword_reaction: KeywordReactionConfig = Field(default_factory=KeywordReactionConfig)
-    """关键词反应配置类"""
-
     response_post_process: ResponsePostProcessConfig = Field(default_factory=ResponsePostProcessConfig)
     """回复后处理配置类"""
 
-    chinese_typo: ChineseTypoConfig = Field(default_factory=ChineseTypoConfig)
-    """中文错别字生成器配置类"""
-
     response_splitter: ResponseSplitterConfig = Field(default_factory=ResponseSplitterConfig)
     """回复分割器配置类"""
-
-    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
-    """遥测配置类"""
 
     log: LogConfig = Field(default_factory=LogConfig)
     """日志配置类"""
@@ -169,9 +144,6 @@ class Config(ConfigBase):
 
     webui: WebUIConfig = Field(default_factory=WebUIConfig)
     """WebUI配置类"""
-
-    mcp: MCPConfig = Field(default_factory=MCPConfig)
-    """MCP 配置类"""
 
     plugin: PluginConfig = Field(default_factory=PluginConfig)
     """插件管理配置类"""
@@ -800,6 +772,9 @@ def load_config_from_file(
             any(config_data.pop(section, None) is not None for section in ("a_memorix", "expression", "jargon"))
             or legacy_memory_config_removed
         )
+        splitter_cfg = config_data.get("response_splitter")
+        if isinstance(splitter_cfg, dict) and splitter_cfg.get("mode") == "llm":
+            splitter_cfg["mode"] = "rule"
     # 保留一份“干净”的原始数据副本，避免第一次 from_dict 过程中对 dict 的就地修改
     original_data: dict[str, Any] = copy.deepcopy(config_data)
     try:

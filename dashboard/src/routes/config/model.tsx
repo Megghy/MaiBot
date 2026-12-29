@@ -1,4 +1,12 @@
-import { type CSSProperties, type MouseEvent, type UIEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type UIEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useRouterState } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -56,7 +64,6 @@ import {
   Check,
   ChevronsUpDown,
   Copy,
-  GraduationCap,
   History,
   Info,
   Loader2,
@@ -88,7 +95,7 @@ import type { ModelCreationType } from './model/components/AddModelMenu'
 import { TaskRuntimeSummary } from './model/components/TaskRuntimeSummary'
 import { TaskUsageStats } from './model/components/TaskUsageStats'
 import { TASK_CONFIGS } from './model/constants'
-import { useModelTour, useModelFetcher, useModelConfig } from './model/hooks'
+import { useModelFetcher, useModelConfig } from './model/hooks'
 import {
   getThinkingBudget,
   getThinkingEffort,
@@ -316,13 +323,30 @@ function ModelConfigPageContent() {
   // 纯 UI 态（不属于配置草稿，留在渲染层）
   const [activeTab, setActiveTab] = useState<ModelConfigTab>(getInitialModelConfigTab)
   const [modelConfigurationHeight, setModelConfigurationHeight] = useState<number>()
+  const [quickModelFilter, setQuickModelFilter] = useState<'all' | 'used' | 'unused' | 'visual' | 'embedding'>('all')
   const [visibleModelCount, setVisibleModelCount] = useState(20)
+  const quickFilteredModels = useMemo(() => {
+    switch (quickModelFilter) {
+      case 'used':
+        return filteredModels.filter((model) => isModelUsed(model.name))
+      case 'unused':
+        return filteredModels.filter((model) => !isModelUsed(model.name))
+      case 'visual':
+        return filteredModels.filter((model) => Boolean(model.visual))
+      case 'embedding':
+        return filteredModels.filter(
+          (model) => model.model_type === 'embedding' || model.model_type === 'image_embedding'
+        )
+      default:
+        return filteredModels
+    }
+  }, [filteredModels, isModelUsed, quickModelFilter])
   const visibleModels = useMemo(
-    () => filteredModels.slice(0, visibleModelCount),
-    [filteredModels, visibleModelCount]
+    () => quickFilteredModels.slice(0, visibleModelCount),
+    [quickFilteredModels, visibleModelCount]
   )
 
-  const modelListFilterKey = `${modelProviderFilter}:${searchQuery}`
+  const modelListFilterKey = `${modelProviderFilter}:${searchQuery}:${quickModelFilter}`
   const [seenModelListFilterKey, setSeenModelListFilterKey] = useState(modelListFilterKey)
   if (seenModelListFilterKey !== modelListFilterKey) {
     setSeenModelListFilterKey(modelListFilterKey)
@@ -333,7 +357,7 @@ function ModelConfigPageContent() {
     const target = event.currentTarget
     if (target.scrollHeight - target.scrollTop - target.clientHeight > 160) return
 
-    setVisibleModelCount((current) => Math.min(current + 20, filteredModels.length))
+    setVisibleModelCount((current) => Math.min(current + 20, quickFilteredModels.length))
   }
 
   const [advancedModelSettingsVisible, setAdvancedModelSettingsVisible] = useState(false)
@@ -450,9 +474,6 @@ function ModelConfigPageContent() {
   }, [activeTab, advancedModelSettingsVisible, advancedTaskSettingsVisible, loading, searchFieldPath, selectedTaskName])
   const [newVersionLabel, setNewVersionLabel] = useState('')
   const [deletingVersionId, setDeletingVersionId] = useState<string | null>(null)
-  const [tourEntryVisible, setTourEntryVisible] = useState(
-    () => localStorage.getItem('model-assignment-tour-entry-dismissed') !== 'true'
-  )
 
   useLayoutEffect(() => {
     const updateConfigurationHeight = () => {
@@ -481,7 +502,7 @@ function ModelConfigPageContent() {
       window.removeEventListener('resize', updateConfigurationHeight)
       window.visualViewport?.removeEventListener('resize', updateConfigurationHeight)
     }
-  }, [activeTab, loading, tourEntryVisible])
+  }, [activeTab, loading])
 
   const providerModelCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -614,12 +635,6 @@ function ModelConfigPageContent() {
     }
   }, [editDialogOpen, editingModel?.api_provider, fetchModelsForProvider])
 
-  const dismissTourEntry = (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    localStorage.setItem('model-assignment-tour-entry-dismissed', 'true')
-    setTourEntryVisible(false)
-  }
-
   const handleActiveTabChange = (value: string) => {
     const nextTab = MODEL_CONFIG_TABS.includes(value as ModelConfigTab)
       ? (value as ModelConfigTab)
@@ -651,16 +666,21 @@ function ModelConfigPageContent() {
     ? configVersions.find((version) => version.id === deletingVersionId)
     : null
 
-  // Tour 引导 (使用 hook 封装的逻辑)
-  const { startTour: handleStartTour, isRunning: tourIsRunning } = useModelTour({
-    onOpenEditDialog: () => openEditDialog(null, null),
-    onCloseEditDialog: () => setEditDialogOpen(false),
-    onOpenProviderDialog: () => openProviderDialog(null, null),
-    onCloseProviderDialog: () => setProviderDialogOpen(false),
-    onOpenProvidersTab: () => handleActiveTabChange('configuration'),
-    onOpenModelsTab: () => handleActiveTabChange('configuration'),
-    onOpenTasksTab: () => handleActiveTabChange('tasks'),
-  })
+  const saveConfigRef = useRef(saveConfig)
+  saveConfigRef.current = saveConfig
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (hasUnsavedChanges && !saving && !autoSaving && !isRestarting) {
+          void saveConfigRef.current()
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [autoSaving, hasUnsavedChanges, isRestarting, saving])
 
   if (loading) {
     return (
@@ -728,26 +748,6 @@ function ModelConfigPageContent() {
           </Alert>
         )}
 
-
-        {/* 新手引导入口 - 仅在桌面端显示，移动端隐藏 */}
-        {tourEntryVisible && (
-        <Alert className="hidden lg:flex border-primary/30 bg-primary/5 cursor-pointer hover:bg-primary/10 transition-colors" onClick={handleStartTour}>
-          <GraduationCap className="h-4 w-4 text-primary" />
-          <AlertDescription className="flex items-center justify-between">
-            <span>
-              <strong className="text-primary">新手引导：</strong>不知道如何配置模型？点击这里开始学习如何为麦麦的组件分配模型。
-            </span>
-            <div className="ml-4 flex shrink-0 items-center gap-2">
-            <Button variant="outline" size="sm">
-              开始引导
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={dismissTourEntry}>
-              关闭
-            </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-        )}
 
         {/* 标签页 */}
         <Tabs
@@ -848,9 +848,9 @@ function ModelConfigPageContent() {
               >
           {/* 搜索与模型操作 */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-1 sm:flex-row sm:items-center">
-              <div className="relative w-full sm:max-w-sm">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:flex-1">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
                 <Input
                   placeholder="搜索模型名称、标识符或提供商..."
                   value={searchQuery}
@@ -858,10 +858,31 @@ function ModelConfigPageContent() {
                   className="pl-9"
                 />
               </div>
-              {/* 桌面端添加模型按钮位于表格表头；手机上由页头右上角的「+」添加 */}
-              {searchQuery && (
-                <p className="text-sm text-muted-foreground whitespace-nowrap">
-                  找到 {filteredModels.length} 个结果
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="快捷筛选">
+                {(
+                  [
+                    { value: 'all', label: '不限' },
+                    { value: 'used', label: '使用中' },
+                    { value: 'unused', label: '未使用' },
+                    { value: 'visual', label: '视觉' },
+                    { value: 'embedding', label: '嵌入' },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    size="xs"
+                    variant={quickModelFilter === item.value ? 'secondary' : 'outline'}
+                    aria-pressed={quickModelFilter === item.value}
+                    onClick={() => setQuickModelFilter(item.value)}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+              {(searchQuery || quickModelFilter !== 'all') && (
+                <p className="text-muted-foreground text-xs whitespace-nowrap tabular-nums">
+                  找到 {quickFilteredModels.length} 个结果
                 </p>
               )}
             </div>
@@ -975,7 +996,7 @@ function ModelConfigPageContent() {
             <ModelTable
               paginatedModels={visibleModels}
               allModels={models}
-              filteredModels={filteredModels}
+              filteredModels={quickFilteredModels}
               selectedModels={selectedModels}
               onEdit={openEditDialog}
               onDelete={openDeleteDialog}
@@ -1143,6 +1164,7 @@ function ModelConfigPageContent() {
                       description={selectedTaskField.description}
                       taskConfig={taskConfig[selectedTaskField.name] ?? { model_list: [] }}
                       modelNames={selectedTaskModelNames}
+                      models={models}
                       onChange={(field, value) => updateTaskConfig(selectedTaskField.name, field, value)}
                       hideTemperature={selectedTaskHideTemperature}
                       hideMaxTokens={selectedTaskHideMaxTokens}
@@ -1150,7 +1172,6 @@ function ModelConfigPageContent() {
                       advanced={selectedTaskField.advanced}
                       showAdvancedSettings={advancedTaskSettingsVisible}
                       singleModel={selectedTaskSingleModel}
-                      dataTour="task-model-select"
                     />}
                     {selectedTaskField.name !== 'web_search' && selectedTaskField.name !== 'image_search' && (taskConfig[selectedTaskField.name]?.model_list.length ?? 0) > 0 && (
                       <TaskUsageStats
@@ -1421,7 +1442,6 @@ function ModelConfigPageContent() {
         editingIndex={editingProviderIndex}
         providers={apiProviders}
         onSave={handleSaveProviderEdit}
-        tourState={{ isRunning: tourIsRunning }}
       />
 
       {/* 删除提供商确认对话框 */}

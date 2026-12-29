@@ -95,10 +95,7 @@ from src.common.i18n import set_locale, t, tn  # noqa: E402
 from src.common.logger import get_logger, initialize_logging, shutdown_logging  # noqa: E402
 from src.common.runtime_loop import set_main_loop  # noqa: E402
 from src.common.process_runner import RESTART_EXIT_CODE, run_runner  # noqa: E402
-from src.common.self_update import apply_pending_update, clear_pending_update  # noqa: E402
 from src.common.shutdown import application_signal_handlers, request_shutdown  # noqa: E402
-from src.common.update_notice import emit_terminal_update_notice_if_needed  # noqa: E402
-from src.config.legacy_upgrade_confirmation import require_legacy_upgrade_confirmation  # noqa: E402
 
 # 设置工作目录为实例目录（源码和 OneKey 默认仍使用仓库目录）。
 script_dir = str(get_instance_root())
@@ -127,19 +124,8 @@ def run_runner_process():
         # 源码 CLI 也可使用独立实例目录；子进程仍需要能找到仓库中的 src 包。
         pythonpath = worker_env.get("PYTHONPATH", "")
         worker_env["PYTHONPATH"] = str(SOURCE_ROOT) + (os.pathsep + pythonpath if pythonpath else "")
-    # 上次运行遗留的更新请求不再执行；自更新只在 WebUI 触发的重启（退出码 42）时进行。
-    clear_pending_update()
 
-    def apply_update() -> bool:
-        result = apply_pending_update(logger)
-        if PACKAGED_INSTALL and result is not None and result.rollback_error:
-            # 依赖恢复未完成时不能继续启动 Worker，避免把半更新的环境当成旧版运行。
-            logger.critical(f"包更新回滚失败，已停止启动；请手动修复工具环境: {result.rollback_error}")
-            raise SystemExit(1)
-        return result is not None and result.success
-
-    # run_runner 会给子进程加上 Worker 标记；自更新成功后改由新代码的 Runner 接手。
-    sys.exit(run_runner(cmd, worker_env, logger, apply_update))
+    sys.exit(run_runner(cmd, worker_env, logger))
 
 
 # 检查是否是 Worker 进程
@@ -147,21 +133,11 @@ def run_runner_process():
 # 此时应该作为 Runner 运行。
 if os.environ.get("MAIBOT_WORKER_PROCESS") != "1":
     if __name__ == "__main__":
-        require_legacy_upgrade_confirmation(Path(script_dir))
         run_runner_process()
     # 如果作为模块导入，不执行 Runner 逻辑，但也不应该执行下面的 Worker 逻辑
     sys.exit(0)
 
 # 以下是 Worker 进程的逻辑
-
-# 最早期初始化日志系统，确保所有后续模块都使用正确的日志格式
-# 注意：Runner 进程已经在第 37 行初始化了日志系统，但 Worker 进程是独立进程，需要重新初始化
-# 由于 Runner 和 Worker 是不同进程，它们有独立的内存空间，所以都会初始化一次
-# 这是正常的，但为了避免重复的初始化日志，我们在 initialize_logging() 中添加了防重复机制
-# 不过由于是不同进程，每个进程仍会初始化一次，这是预期的行为
-
-require_legacy_upgrade_confirmation(Path(script_dir))
-asyncio.run(emit_terminal_update_notice_if_needed())
 
 logger.info(t("startup.worker_dir_set", script_dir=script_dir))
 
@@ -186,45 +162,6 @@ app = None
 loop = None
 
 
-def print_opensource_notice():
-    """打印开源项目提示，防止倒卖"""
-    from colorama import init, Fore, Style
-
-    init()
-
-    notice_lines = [
-        "",
-        f"{Fore.CYAN}{'═' * 70}{Style.RESET_ALL}",
-        f"{Fore.GREEN}{t('startup.opensource_title')}{Style.RESET_ALL}",
-        f"{Fore.CYAN}{'─' * 70}{Style.RESET_ALL}",
-        f"{Fore.YELLOW}{t('startup.opensource_free_notice')}{Style.RESET_ALL}",
-        "",
-        f"{Fore.WHITE}{t('startup.opensource_repo')}{Fore.BLUE}{t('startup.opensource_repo_value')} {Style.RESET_ALL}",
-        f"{Fore.WHITE}{t('startup.opensource_docs')}{Fore.BLUE}{t('startup.opensource_docs_value')} {Style.RESET_ALL}",
-        f"{Fore.WHITE}{t('startup.opensource_group')}{Fore.BLUE}{t('startup.opensource_group_value')}{Style.RESET_ALL}",
-        f"{Fore.CYAN}{'─' * 70}{Style.RESET_ALL}",
-        f"{Fore.RED}{t('startup.opensource_resale_warning')}{Style.RESET_ALL}",
-        f"{Fore.CYAN}{'═' * 70}{Style.RESET_ALL}",
-        "",
-    ]
-
-    for line in notice_lines:
-        print(line)
-
-
-def easter_egg():
-    # 彩蛋
-    from colorama import init, Fore
-
-    init()
-    text = t("startup.easter_egg")
-    rainbow_colors = [Fore.RED, Fore.YELLOW, Fore.GREEN, Fore.CYAN, Fore.BLUE, Fore.MAGENTA]
-    rainbow_text = ""
-    for i, char in enumerate(text):
-        rainbow_text += rainbow_colors[i % len(rainbow_colors)] + char
-    print(rainbow_text)
-
-
 async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
     global _shutdown_deadline
     shutdown_deadline = time.monotonic() + SHUTDOWN_TIMEOUT
@@ -247,23 +184,9 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
             success = (
                 await _await_shutdown_step(main_system.app.stop(), timeout=5.0, step_name="停止消息入口") and success
             )
-        # 消息生产者先于插件、电脑及存储关闭，避免在依赖销毁后继续调用工具。
+        # 消息生产者先于插件及存储关闭，避免在依赖销毁后继续调用工具。
         success = (
             await _await_shutdown_step(heartflow_manager.shutdown(), timeout=5.0, step_name="停止聊天循环")
-            and success
-        )
-
-        from src.agent.service import agent_service
-        from src.computer.service import computer_service
-
-        # 实际 CLI 入口不经过 src.main.main 的 finally；保存电脑状态，保留沙盒供下次恢复。
-        success = (
-            await _await_shutdown_step(agent_service.stop(), timeout=8.0, step_name="停止外接 Agent")
-            and success
-        )
-
-        success = (
-            await _await_shutdown_step(computer_service.stop(), timeout=8.0, step_name="保存并断开电脑")
             and success
         )
 
@@ -318,7 +241,6 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
         # 先停止记忆写入者，必须早于 remaining_tasks 的粗粒度取消。
         from src.maisaka.memory.chat_memory import chat_memory_service
         from src.emoji_system.emoji_manager import emoji_manager
-        from src.mcp_module.service import get_mcp_service
 
         # 分阶段推进截止时间；前一阶段超时后，关键协程仍有非零执行窗口。
         _shutdown_deadline += MEMORY_WRITER_TIMEOUT
@@ -337,7 +259,6 @@ async def graceful_shutdown(main_system: MainSystem | None = None) -> bool:
         except Exception:
             logger.exception("Emoji 清理失败，继续后续关闭步骤")
             success = False
-        success = await _await_shutdown_step(get_mcp_service().close(), timeout=5.0, step_name="关闭 MCP") and success
 
         # 停止所有异步任务
         success = (
@@ -481,13 +402,6 @@ def raw_main():
     # 利用 TZ 环境变量设定程序工作的时区
     if platform.system().lower() != "windows":
         time.tzset()  # type: ignore
-
-    # 打印开源提示（防止倒卖）
-    print_opensource_notice()
-
-    logger.info(t("startup.usage_notice"))
-
-    easter_egg()
 
     # 返回MainSystem实例
     return MainSystem()

@@ -62,11 +62,13 @@ export function EmojiDetailDialog({
   emoji,
   open,
   onOpenChange,
+  onTagClick,
   actions,
 }: {
   emoji: Emoji | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  onTagClick?: (tag: string) => void
   /** 详情底部的操作按钮；手机上表情包卡片不再带操作栏，由这里提供 */
   actions?: ReactNode
 }) {
@@ -76,6 +78,10 @@ export function EmojiDetailDialog({
     if (!timestamp) return '-'
     return new Date(timestamp * 1000).toLocaleString('zh-CN')
   }
+  const emotionTags = (emoji.emotion || '')
+    .split(/[,，、;；]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -146,8 +152,28 @@ export function EmojiDetailDialog({
             <div>
               <Label className="text-muted-foreground">情绪</Label>
               <div className="mt-1">
-                {emoji.emotion ? (
-                  <span className="text-sm">{emoji.emotion}</span>
+                {emotionTags.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {emotionTags.map((tag) =>
+                      onTagClick ? (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            onTagClick(tag)
+                            onOpenChange(false)
+                          }}
+                          className="bg-secondary hover:bg-primary/15 hover:text-primary rounded-md px-2 py-0.5 text-xs transition-colors"
+                        >
+                          {tag}
+                        </button>
+                      ) : (
+                        <Badge key={tag} variant="secondary" className="font-normal">
+                          {tag}
+                        </Badge>
+                      )
+                    )}
+                  </div>
                 ) : (
                   <span className="text-sm text-muted-foreground">-</span>
                 )}
@@ -214,6 +240,7 @@ export function EmojiEditDialog({
   onOpenChange: (open: boolean) => void
   onSuccess: () => void
 }) {
+  const [descriptionInput, setDescriptionInput] = useState('')
   const [emotionInput, setEmotionInput] = useState('')
   const [status, setStatus] = useState<EmojiStatus>('known')
   const [saving, setSaving] = useState(false)
@@ -222,6 +249,7 @@ export function EmojiEditDialog({
 
   useEffect(() => {
     if (emoji) {
+      setDescriptionInput(emoji.description || '')
       setEmotionInput(emoji.emotion || '')
       setStatus(emoji.status)
     }
@@ -232,15 +260,19 @@ export function EmojiEditDialog({
 
     try {
       setSaving(true)
-      // 将输入的标签字符串标准化为逗号分隔格式
+      // 标准化半角/全角逗号与顿号分隔的情绪标签
       const emotionString = emotionInput
-        .split(/[,,]/)
+        .split(/[,，、]/)
         .map((s) => s.trim())
         .filter(Boolean)
         .join(',')
       const finalEmotion = status === 'unknown' ? '' : emotionString
+      const nextDescription = descriptionInput.trim()
 
       await updateEmoji(emoji.id, {
+        ...(nextDescription !== (emoji.description || '').trim()
+          ? { description: nextDescription }
+          : {}),
         emotion: finalEmotion,
         is_registered: status === 'adopted',
         is_banned: status === 'discarded',
@@ -268,42 +300,56 @@ export function EmojiEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl" confirmOnEnter>
+      <DialogContent className="max-w-xl" confirmOnEnter>
         <DialogHeader>
           <DialogTitle>编辑表情包</DialogTitle>
-          <DialogDescription>修改表情包的情绪和状态信息</DialogDescription>
         </DialogHeader>
         <DialogBody>
-        <div className="space-y-4">
-          <div>
-            <Label>情绪</Label>
-            <Textarea
-              value={emotionInput}
-              onChange={(e) => setEmotionInput(e.target.value)}
-              placeholder="输入情绪描述..."
-              rows={2}
-              className="mt-1"
-            />
-            <p className="text-xs text-muted-foreground mt-1">
-              输入情绪相关的文本描述
-            </p>
-          </div>
+          <div className="space-y-4">
+            <div className="flex items-start gap-4">
+              <div className="bg-muted flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md border">
+                <img
+                  src={getEmojiOriginalUrl(emoji.id)}
+                  alt={emoji.description || '表情包'}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              <div className="min-w-0 flex-1 space-y-2">
+                <Label>状态</Label>
+                <Select value={status} onValueChange={(value) => setStatus(value as EmojiStatus)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="known">认识</SelectItem>
+                    <SelectItem value="unknown">不认识</SelectItem>
+                    <SelectItem value="adopted">据为己用</SelectItem>
+                    <SelectItem value="discarded">丢弃</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
 
-          <div className="space-y-2">
-            <Label>表情包状态</Label>
-            <Select value={status} onValueChange={(value) => setStatus(value as EmojiStatus)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="known">认识</SelectItem>
-                <SelectItem value="unknown">不认识</SelectItem>
-                <SelectItem value="adopted">据为己用</SelectItem>
-                <SelectItem value="discarded">丢弃</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="space-y-1.5">
+              <Label>描述</Label>
+              <Textarea
+                value={descriptionInput}
+                onChange={(e) => setDescriptionInput(e.target.value)}
+                placeholder="输入画面或语义描述..."
+                rows={3}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>情绪标签</Label>
+              <Textarea
+                value={emotionInput}
+                onChange={(e) => setEmotionInput(e.target.value)}
+                placeholder="输入情绪描述..."
+                rows={2}
+              />
+            </div>
           </div>
-        </div>
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

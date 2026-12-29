@@ -97,23 +97,18 @@ def supervise_worker(
             signal.signal(sig, handler)
 
 
-def run_runner(command: Sequence[str], env: dict[str, str], logger, apply_update: Callable[[], bool]) -> int:
-    """Runner 主流程：监督 Worker，并在自更新成功后让新代码的 Runner 接手。
-
-    apply_update 在 Worker 请求重启时调用，返回 True 表示刚刚完成了一次自更新。
-    此时当前进程里的 Runner 代码和已加载的依赖都是旧的，于是：
-
-    - 没有上级进程时，当前进程退化为上级，只负责拉起并守护新 Runner；
-    - 已有上级进程时，以 RUNNER_RELAUNCH_EXIT_CODE 退出，由上级重新拉起 Runner。
-
-    这样无论更新多少次，进程层级都固定为「上级 → Runner → Worker」。
-    不直接用 exec 替换进程，是因为 Windows 上 exec 会让原进程退出，终端和服务管理器会认为程序已经结束。
-    """
+def run_runner(
+    command: Sequence[str],
+    env: dict[str, str],
+    logger,
+    apply_update: Optional[Callable[[], bool]] = None,
+) -> int:
+    """Runner 主流程：监督 Worker。"""
     update_applied = False
 
     def before_restart() -> Optional[int]:
         nonlocal update_applied
-        if not apply_update():
+        if apply_update is None or not apply_update():
             return None
         update_applied = True
         return RUNNER_RELAUNCH_EXIT_CODE

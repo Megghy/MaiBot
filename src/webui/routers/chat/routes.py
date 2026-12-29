@@ -16,9 +16,7 @@ from src.chat.message_receive.chat_manager import chat_manager as core_chat_mana
 from src.common.database.database import get_db_session
 from src.common.database.database_model import (
     ChatSession,
-    HighFrequencyTerm,
     Messages,
-    PersonInfo,
     StatisticsMessageHourly,
     ToolRecord,
 )
@@ -364,32 +362,6 @@ def _format_frequency(value: float) -> str:
     return f"{normalized_value:.2f}（{normalized_value * 100:.1f}%）"
 
 
-def _talk_rule_to_dict(rule: Any, session_id: str, is_group_chat: bool, now_min: int) -> Optional[Dict[str, Any]]:
-    """序列化一条匹配当前聊天流的发言频率规则。"""
-
-    target_priority = ChatConfigUtils._talk_rule_target_priority(rule, session_id, is_group_chat)
-    if target_priority is None:
-        return None
-
-    platform, item_id, rule_type = ChatConfigUtils._target_values(rule)
-    rule_time = ChatConfigUtils._get_rule_time(rule)
-    time_priority = ChatConfigUtils._talk_rule_time_priority(rule_time, now_min)
-    value = ChatConfigUtils._get_rule_value(rule)
-    return {
-        "platform": platform,
-        "item_id": item_id,
-        "type": rule_type,
-        "time": rule_time,
-        "value": value,
-        "value_label": _format_frequency(value),
-        "target_priority": target_priority,
-        "time_priority": time_priority,
-        "time_active": time_priority is not None,
-        "is_effective": False,
-        "is_default_target": not platform and not item_id,
-    }
-
-
 def _get_talk_rule_details(chat_session: ChatSession) -> Dict[str, Any]:
     """获取聊天流发言频率默认值、生效值与匹配规则。"""
 
@@ -411,46 +383,15 @@ def _get_talk_rule_details(chat_session: ChatSession) -> Dict[str, Any]:
     base_value = float(reply_timing_config.talk_value)
     effective_value = float(ChatConfigUtils.get_talk_value(session_id, is_group_chat=is_group_chat))
     local_time = datetime.now().strftime("%H:%M")
-    current_time = datetime.now().time()
-    now_min = current_time.hour * 60 + current_time.minute
-    rules = [
-        rule_detail
-        for rule in reply_timing_config.talk_value_rules
-        if (rule_detail := _talk_rule_to_dict(rule, session_id, is_group_chat, now_min)) is not None
-    ]
-    selected_index: Optional[int] = None
-    selected_priority = (0, 0)
-    for index, rule in enumerate(rules):
-        time_priority = rule["time_priority"]
-        if time_priority is None:
-            continue
-        priority = (rule["target_priority"], time_priority)
-        if priority <= selected_priority:
-            continue
-        selected_priority = priority
-        selected_index = index
-
-    if selected_index is not None:
-        rules[selected_index]["is_effective"] = True
-
-    sorted_rules = sorted(
-        rules,
-        key=lambda rule: (
-            1 if rule["is_effective"] else 0,
-            rule["target_priority"],
-            rule["time_priority"] or 0,
-        ),
-        reverse=True,
-    )
 
     return {
-        "enabled": bool(reply_timing_config.enable_talk_value_rules),
+        "enabled": False,
         "base_value": base_value,
         "base_value_label": _format_frequency(base_value),
         "effective_value": effective_value,
         "effective_value_label": _format_frequency(effective_value),
         "current_time": local_time,
-        "matched_rules": sorted_rules,
+        "matched_rules": [],
     }
 
 
@@ -1015,7 +956,6 @@ SESSION_DELETE_TABLES = [
     ("messages", "消息", Messages, "session_id"),
     ("tool_records", "工具调用记录", ToolRecord, "session_id"),
     ("statistics_message_hourly", "消息统计", StatisticsMessageHourly, "chat_id"),
-    ("high_frequency_terms", "高频词", HighFrequencyTerm, "chat_id"),
     ("chat_sessions", "聊天流记录", ChatSession, "session_id"),
 ]
 
@@ -1098,13 +1038,14 @@ def get_chat_history(
 
 @router.get("/platforms")
 def get_available_platforms() -> Dict[str, object]:
-    """获取可用平台列表。"""
+    """获取可用平台列表（从近期消息提取活跃平台）。"""
     try:
         with get_db_session() as session:
             statement = (
-                select(PersonInfo.platform, func.count().label("count"))
-                .group_by(PersonInfo.platform)
-                .order_by(func.count().desc())
+                select(Messages.platform, func.count(func.distinct(Messages.user_id)).label("count"))
+                .where(col(Messages.platform) != "", col(Messages.user_id) != "")
+                .group_by(Messages.platform)
+                .order_by(func.count(func.distinct(Messages.user_id)).desc())
             )
             platforms = session.exec(statement).all()
 
@@ -1121,34 +1062,43 @@ def get_persons_by_platform(
     search: Optional[str] = Query(default=None, description="搜索关键词"),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> Dict[str, object]:
-    """获取指定平台的用户列表。"""
+    """获取指定平台的活跃发言人列表（从 mai_messages 提取）。"""
     try:
-        statement = select(PersonInfo).where(col(PersonInfo.platform) == platform)
+        latest_subquery = (
+            select(
+                Messages.user_id,
+                func.max(Messages.id).label("latest_id"),
+            )
+            .where(col(Messages.platform) == platform, col(Messages.user_id) != "")
+            .group_by(Messages.user_id)
+            .subquery()
+        )
+        statement = select(Messages).join(
+            latest_subquery,
+            col(Messages.id) == latest_subquery.c.latest_id,
+        )
         if search:
             statement = statement.where(
-                (col(PersonInfo.person_name).contains(search))
-                | (col(PersonInfo.user_nickname).contains(search))
-                | (col(PersonInfo.user_id).contains(search))
+                (col(Messages.user_cardname).contains(search))
+                | (col(Messages.user_nickname).contains(search))
+                | (col(Messages.user_id).contains(search))
             )
 
-        statement = statement.order_by(
-            case((col(PersonInfo.last_known_time).is_(None), 1), else_=0),
-            col(PersonInfo.last_known_time).desc(),
-        ).limit(limit)
+        statement = statement.order_by(col(Messages.timestamp).desc()).limit(limit)
 
         with get_db_session() as session:
-            persons = session.exec(statement).all()
+            rows = session.exec(statement).all()
             result = [
                 {
-                    "person_id": person.person_id,
-                    "user_id": person.user_id,
-                    "person_name": person.person_name,
-                    "nickname": person.user_nickname,
-                    "is_known": person.is_known,
-                    "platform": person.platform,
-                    "display_name": person.person_name or person.user_nickname or person.user_id,
+                    "person_id": f"{row.platform}:{row.user_id}",
+                    "user_id": row.user_id,
+                    "person_name": row.user_cardname or row.user_nickname or row.user_id,
+                    "nickname": row.user_nickname or row.user_id,
+                    "is_known": True,
+                    "platform": row.platform,
+                    "display_name": row.user_cardname or row.user_nickname or row.user_id,
                 }
-                for person in persons
+                for row in rows
             ]
         return {"success": True, "persons": result, "total": len(result)}
     except Exception as e:
@@ -1279,11 +1229,9 @@ async def update_chat_session_talk_frequency(
     session_id: str,
     request: TalkFrequencyUpdateRequest,
 ) -> Dict[str, object]:
-    """为当前聊天流新增或更新一条精确发言频率规则。"""
-
-    chat_session = await asyncio.to_thread(_get_settings_chat_session, session_id)
-    await _save_chat_talk_frequency_rule(chat_session, request)
-    return {"success": True, "detail": await asyncio.to_thread(_chat_session_detail_to_response, chat_session)}
+    """动态发言频率规则已移除。"""
+    del session_id, request
+    raise HTTPException(status_code=410, detail="动态发言频率规则功能已移除")
 
 
 @router.delete("/sessions/{session_id}/talk-frequency")
@@ -1291,11 +1239,9 @@ async def delete_chat_session_talk_frequency(
     session_id: str,
     time: Optional[str] = Query(default=None),
 ) -> Dict[str, object]:
-    """删除当前聊天流的一条精确发言频率规则。"""
-
-    chat_session = await asyncio.to_thread(_get_settings_chat_session, session_id)
-    await _delete_chat_talk_frequency_rule(chat_session, time)
-    return {"success": True, "detail": await asyncio.to_thread(_chat_session_detail_to_response, chat_session)}
+    """动态发言频率规则已移除。"""
+    del session_id, time
+    raise HTTPException(status_code=410, detail="动态发言频率规则功能已移除")
 
 
 @router.put("/sessions/{session_id}/private-reply-pause")

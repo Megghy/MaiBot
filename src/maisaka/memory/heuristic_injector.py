@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from time import time
 from typing import Optional, Sequence
+import asyncio
 import re
 
 from src.chat.message_receive.chat_manager import BotChatSession, chat_manager
@@ -18,7 +19,7 @@ from src.maisaka.memory.chat_memory import chat_memory_service
 
 HEURISTIC_MEMORY_REFERENCE_MARKER = "【启发式记忆-内部参考】"
 _SELF_HISTORY_LOOKBACK_SECONDS = 7 * 86400
-_SELF_HISTORY_FETCH_LIMIT = 2500
+_SELF_HISTORY_FETCH_LIMIT = 600
 _SELF_HISTORY_MAX_RELEVANT = 3
 _SELF_HISTORY_MIN_SCORE = 9.0
 
@@ -137,7 +138,8 @@ class HeuristicMemoryInjector:
             return ""
 
         window_size = max(1, global_config.chat_memory.window_max_messages)
-        recent_messages = find_messages(
+        recent_messages = await asyncio.to_thread(
+            find_messages,
             session_id=session.session_id,
             limit=window_size,
             limit_mode="latest",
@@ -159,7 +161,7 @@ class HeuristicMemoryInjector:
             source_messages=source_messages,
             recent_messages=recent_messages,
         )
-        self_history_section = self._build_self_reply_history_section(context)
+        self_history_section = await self._build_self_reply_history_section(context)
         sections = [section for section in (long_term_section, self_history_section) if section.strip()]
         return f"{HEURISTIC_MEMORY_REFERENCE_MARKER}\n" + "\n\n".join(sections) if sections else ""
 
@@ -212,9 +214,10 @@ class HeuristicMemoryInjector:
             return raw_time.timestamp()
         return 0.0
 
-    def _build_self_reply_history_section(self, context: HeuristicMemoryContext) -> str:
+    async def _build_self_reply_history_section(self, context: HeuristicMemoryContext) -> str:
         now = time()
-        history_messages = find_messages(
+        history_messages = await asyncio.to_thread(
+            find_messages,
             session_id=context.session.session_id,
             start_time=max(0.0, now - _SELF_HISTORY_LOOKBACK_SECONDS),
             before_time=context.window_start_time if context.window_start_time > 0 else None,

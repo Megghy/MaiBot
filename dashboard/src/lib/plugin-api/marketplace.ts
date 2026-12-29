@@ -50,7 +50,7 @@ interface PluginApiResponse {
   id: string
   marketplace_id: string
   releases: PluginReleaseCatalog
-  stats: import('@/lib/plugin-stats').PluginStatsData | null
+  stats: { downloads?: number; rating?: number; comment_count?: number } | null
   published_at?: string | number | null
   updated_at?: string | number | null
   changelog?: string | null
@@ -218,7 +218,6 @@ async function fetchPluginListUncached(compatibleOnly: boolean, forceRefresh: bo
   // 选源、清单与发布版本合并均由公共市场服务完成；这里只转换展示模型。
   return market.plugins.map((item, index) => ({
     market_data_source: market.source,
-    marketplace_stats: item.stats ?? undefined,
     id: item.id,
     marketplace_id: item.marketplace_id,
     marketplace_order: index,
@@ -296,7 +295,6 @@ export async function fetchPluginDetail(plugin: PluginInfo): Promise<PluginInfo>
     ...plugin,
     manifest: normalizePluginManifest(recommended?.manifest ?? detail.plugin.manifest),
     releases: detail.releases,
-    marketplace_stats: detail.plugin.stats ?? undefined,
   }
 }
 

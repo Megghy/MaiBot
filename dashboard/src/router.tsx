@@ -11,8 +11,6 @@ import { Layout } from './components/layout'
 import { RoutePendingFallback } from './components/route-pending-fallback'
 import { checkAuth } from './hooks/use-auth'
 import { RouteErrorBoundary } from './components/error-boundary'
-import { rememberMarketInstall } from './lib/plugin-market-navigation'
-import { rememberPersonalityImport } from './lib/personality-import'
 
 // Root 路由
 const rootRoute = createRootRoute({
@@ -37,13 +35,6 @@ const authRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/auth',
   component: lazyRouteComponent(() => import('./routes/auth'), 'AuthPage'),
-})
-
-// 首次配置路由（无 Layout）
-const setupRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/setup',
-  component: lazyRouteComponent(() => import('./routes/setup/index.tsx'), 'SetupPage'),
 })
 
 // 受保护的路由 Root（带 Layout）
@@ -86,20 +77,15 @@ const statisticsRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/logs'), 'StatisticsLogViewerPage'),
 })
 
-
 // 配置路由 - 麦麦主程序配置
 const botConfigRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/config/bot',
   beforeLoad: ({ location }) => {
-    if (rememberPersonalityImport(location.hash)) {
-      throw redirect({ href: '/config/bot?tab=bot', replace: true })
-    }
     const params = new URLSearchParams(location.searchStr)
     if (params.get('mode') !== 'webui') return
     params.delete('mode')
     const search = params.size ? `?${params.toString()}` : ''
-    // 兼容此前内嵌 WebUI 设置的链接，保留页签参数和 hash。
     const hash = location.hash ? `#${location.hash.replace(/^#/, '')}` : ''
     throw redirect({ href: `/settings${search}${hash}`, replace: true })
   },
@@ -125,13 +111,6 @@ const emojiManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/resource/emoji',
   component: lazyRouteComponent(() => import('./routes/resource/emoji'), 'EmojiManagementPage'),
-})
-
-// 资源管理路由 - 人物信息管理
-const personManagementRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/resource/person',
-  component: lazyRouteComponent(() => import('./routes/person'), 'PersonManagementPage'),
 })
 
 // 资源管理路由 - 群聊记忆（ChatMagicContext）
@@ -161,25 +140,11 @@ const plannerMonitorRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/monitor/index.tsx'), 'PlannerMonitorPage'),
 })
 
-const computerRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/computer',
-  component: lazyRouteComponent(() => import('./routes/computer'), 'ComputerPage'),
-})
-
 const filesRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/files',
   beforeLoad: () => {
     throw redirect({ to: '/data-transfer', search: { tab: 'files' }, replace: true })
-  },
-})
-
-const agentRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/agent',
-  beforeLoad: () => {
-    throw redirect({ to: '/chat', search: { agent: true }, replace: true })
   },
 })
 
@@ -194,55 +159,10 @@ const manageRoute = createRoute({
 const chatRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/chat',
-  validateSearch: (search: Record<string, unknown>): { setupTrial?: boolean; observe?: string; agent?: boolean } => ({
-    agent: search.agent === true || search.agent === 'true' ? true : undefined,
-    setupTrial: search.setupTrial === true || search.setupTrial === 'true' ? true : undefined,
+  validateSearch: (search: Record<string, unknown>): { observe?: string } => ({
     observe: typeof search.observe === 'string' && search.observe ? search.observe : undefined,
   }),
   component: lazyRouteComponent(() => import('./routes/chat/index'), 'ChatPage'),
-})
-
-// 外部程序嵌入用聊天室路由，不挂载 dashboard 顶栏
-const chatEmbedRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/chat/embed',
-  component: lazyRouteComponent(() => import('./routes/chat/embed'), 'ChatEmbedPage'),
-})
-
-// 外部程序嵌入用插件市场路由，不挂载 dashboard 顶栏和侧边栏
-const pluginsEmbedRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/plugins/embed',
-  validateSearch: (search: Record<string, unknown>): { pluginId?: string } => ({
-    pluginId: typeof search.pluginId === 'string' ? search.pluginId.trim() || undefined : undefined,
-  }),
-  component: lazyRouteComponent(
-    () => import('./routes/plugins/embed'),
-    'PluginMarketplaceEmbedPage'
-  ),
-})
-
-// 插件市场路由
-const pluginsRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/plugins',
-  beforeLoad: ({ search }) => { rememberMarketInstall(search) },
-  validateSearch: (search: Record<string, unknown>): { pluginId?: string; installPluginId?: string; installVersion?: string } => ({
-    pluginId: typeof search.pluginId === 'string' ? search.pluginId.trim() || undefined : undefined,
-    installPluginId: typeof search.installPluginId === 'string' && /^[\p{L}\p{N}_.-]{1,256}$/u.test(search.installPluginId) ? search.installPluginId : undefined,
-    installVersion: typeof search.installVersion === 'string' && /^[\w.+-]{1,80}$/.test(search.installVersion) ? search.installVersion : undefined,
-  }),
-  component: lazyRouteComponent(
-    () => import('./routes/plugins/PluginMarketplacePage'),
-    'PluginMarketplacePage'
-  ),
-})
-
-// 模型分配预设市场路由
-const modelPresetsRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/model-presets',
-  component: lazyRouteComponent(() => import('./routes/model-presets'), 'ModelPresetsPage'),
 })
 
 // 插件配置路由
@@ -257,42 +177,6 @@ const adapterManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/adapter-management',
   component: lazyRouteComponent(() => import('./routes/plugin-config'), 'PluginConfigPage'),
-})
-
-// 外部程序嵌入用插件配置路由，不挂载 dashboard 顶栏和侧边栏
-const pluginConfigEmbedRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/plugin-config/embed',
-  component: lazyRouteComponent(
-    () => import('./routes/plugin-config-embed'),
-    'PluginConfigEmbedPage'
-  ),
-})
-
-// 外部程序嵌入用插件镜像源配置路由，不挂载 dashboard 顶栏和侧边栏
-const pluginMirrorsEmbedRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/plugin-mirrors/embed',
-  component: lazyRouteComponent(
-    () => import('./routes/plugin-mirrors-embed'),
-    'PluginMirrorsEmbedPage'
-  ),
-})
-
-// 插件镜像源配置路由
-const pluginMirrorsRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/plugin-mirrors',
-  component: lazyRouteComponent(() => import('./routes/plugin-mirrors'), 'PluginMirrorsPage'),
-})
-
-// 旧 MCP 地址统一进入插件扩展。
-const mcpSettingsRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/mcp-settings',
-  beforeLoad: () => {
-    throw redirect({ to: '/plugin-config' })
-  },
 })
 
 // 数据管理：迁移备份与文件管理共用入口。
@@ -311,40 +195,6 @@ const settingsRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/settings/index.tsx'), 'SettingsPage'),
 })
 
-// 配置模板市场路由
-const packMarketRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/config/pack-market',
-  component: lazyRouteComponent(() => import('./routes/config/pack-market')),
-})
-
-// 配置模板详情路由
-export const packDetailRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/config/pack-market/$packId',
-  component: lazyRouteComponent(() => import('./routes/config/pack-detail')),
-})
-
-// 问卷调查路由 - WebUI 反馈
-const webuiFeedbackSurveyRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/survey/webui-feedback',
-  component: lazyRouteComponent(
-    () => import('./routes/survey/webui-feedback'),
-    'WebUIFeedbackSurveyPage'
-  ),
-})
-
-// 问卷调查路由 - 麦麦体验反馈
-const maibotFeedbackSurveyRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/survey/maibot-feedback',
-  component: lazyRouteComponent(
-    () => import('./routes/survey/maibot-feedback'),
-    'MaiBotFeedbackSurveyPage'
-  ),
-})
-
 // 404 路由
 const notFoundRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -355,11 +205,6 @@ const notFoundRoute = createRoute({
 // 路由树
 const routeTree = rootRoute.addChildren([
   authRoute,
-  setupRoute,
-  chatEmbedRoute,
-  pluginsEmbedRoute,
-  pluginConfigEmbedRoute,
-  pluginMirrorsEmbedRoute,
   protectedRoute.addChildren([
     pluginWebUIRoute,
     pluginWebUIManagerRoute,
@@ -369,28 +214,17 @@ const routeTree = rootRoute.addChildren([
     modelConfigRoute,
     promptManagementRoute,
     emojiManagementRoute,
-    personManagementRoute,
     chatMemoryRoute,
-    pluginsRoute,
-    modelPresetsRoute,
     pluginConfigRoute,
     adapterManagementRoute,
-    pluginMirrorsRoute,
-    mcpSettingsRoute,
     dataTransferRoute,
     logsRoute,
     reasoningProcessRoute,
     plannerMonitorRoute,
-    agentRoute,
-    computerRoute,
     filesRoute,
     chatRoute,
     manageRoute,
     settingsRoute,
-    packMarketRoute,
-    packDetailRoute,
-    webuiFeedbackSurveyRoute,
-    maibotFeedbackSurveyRoute,
   ]),
   notFoundRoute,
 ])
@@ -418,7 +252,6 @@ export const router = createRouter({
   defaultPreloadDelay: 80,
 })
 
-// createRouter 初始化后才有 fullPath，搜索索引必须在此时采集已注册路径。
 export const registeredRoutePaths = new Set(collectRoutePaths(routeTree as RouteNode))
 
 // 类型声明

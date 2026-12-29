@@ -41,7 +41,6 @@ import { ThemeProviderContext } from '@/lib/theme-context'
 import { cn } from '@/lib/utils'
 
 const HOME_CARD_LAYOUT_STORAGE_KEY = 'maibot-home-card-layout-v1'
-const LEGACY_HITOKOTO_STYLE_STORAGE_KEY = 'maibot-home-hitokoto-style'
 const HOME_CARD_LOW_ROW_HEIGHT = 192
 const HOME_CARD_HIGH_ROW_HEIGHT = 360
 const HOME_CARD_GRID_GAP = 16
@@ -63,6 +62,10 @@ const DEFAULT_BUILTIN_CARD_ORDER = [
   'builtin:quick-actions',
   'builtin:storage',
   'builtin:stats-overview',
+  'builtin:prompt-cache',
+  'builtin:token-trend',
+  'builtin:request-trend',
+  'builtin:model-details',
 ]
 
 type HomeCardSource = 'builtin' | 'plugin'
@@ -70,8 +73,8 @@ type HomeCardRowMode = 'low' | 'high'
 type HomeCardCategory = 'status' | 'statistics' | 'analysis' | 'plugin'
 type HomeCardStyle = 'default' | 'orange' | 'borderless'
 
-function defaultCardStyle(cardId: string): HomeCardStyle {
-  return cardId === 'builtin:hitokoto' ? 'orange' : 'default'
+function defaultCardStyle(_cardId: string): HomeCardStyle {
+  return 'default'
 }
 
 export interface HomeCardDefinition {
@@ -125,12 +128,6 @@ function loadHomeCardLayout(): HomeCardLayout {
       ? parsed.order.filter((item: unknown): item is string => typeof item === 'string')
       : []
     const styles = normalizeCardStyles(parsed.styles)
-    if (
-      styles['builtin:hitokoto'] === undefined &&
-      localStorage.getItem(LEGACY_HITOKOTO_STYLE_STORAGE_KEY) === 'orange'
-    ) {
-      styles['builtin:hitokoto'] = 'orange'
-    }
     return {
       order: migrateHomeCardOrder(order),
       hidden: Array.isArray(parsed.hidden)

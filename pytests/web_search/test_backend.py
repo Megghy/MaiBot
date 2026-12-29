@@ -28,15 +28,11 @@ class FakeMCP:
 
 
 def config(adapter="deepseek", **kwargs):
-    service = (
-        {"adapter": adapter, "server_ref": "stepsearch"}
-        if adapter == "stepsearch_mcp"
-        else {
-            "adapter": adapter,
-            "api_key": "test-secret",
-            **kwargs,
-        }
-    )
+    service = {
+        "adapter": adapter,
+        "api_key": "test-secret",
+        **kwargs,
+    }
     return WebRuntimeConfig(enabled=True, search="main", fetch="main", preview_chars=500, services={"main": service})
 
 
@@ -166,30 +162,6 @@ async def test_empty_search_is_success_but_failed_extraction_is_error():
 
 
 @pytest.mark.asyncio
-async def test_stepsearch_uses_named_existing_connection_and_preserves_context():
-    mcp = FakeMCP({"results": [{"title": "标题", "url": "https://example.com", "snippet": "正文片段", "time": None}]})
-    service = WebSearchService(mcp)
-    context = ToolExecutionContext(session_id="chat-a")
-    invocation = ToolInvocation(tool_name="web_search", arguments={"query": "test"}, call_id="c1", session_id="chat-a")
-    result = await service.execute(config("stepsearch_mcp"), invocation, context)
-    assert result.results[0].snippet == "正文片段"
-    native, forwarded_context = mcp.calls[0]
-    assert native.arguments == {"query": "test", "n": 5}
-    assert native.metadata["mcp_server_name"] == "stepsearch"
-    assert native.call_id == "c1" and native.session_id == "chat-a"
-    assert forwarded_context is context
-    mcp.data = {"code": 0, "page": {"url": "https://example.com", "title": "标题", "markdown": "正文"}}
-    page = await service.execute(
-        config("stepsearch_mcp"),
-        ToolInvocation(
-            tool_name="web_fetch",
-            arguments={"url": "https://example.com"},
-        ),
-    )
-    assert page.content == "正文"
-
-
-@pytest.mark.asyncio
 async def test_deadline_and_cancellation():
     async def handler(request):
         await asyncio.sleep(10)
@@ -209,10 +181,13 @@ async def test_deadline_and_cancellation():
 @pytest.mark.asyncio
 async def test_provider_visibility_follows_reload_and_validates_before_network():
     settings = WebRuntimeConfig()
-    mcp = FakeMCP()
-    provider = WebSearchToolProvider(WebSearchService(mcp), lambda: settings)
+    calls = []
+    service = WebSearchService(
+        transport=httpx.MockTransport(lambda req: (calls.append(req), httpx.Response(200, json={"results": []}))[1])
+    )
+    provider = WebSearchToolProvider(service, lambda: settings)
     assert await provider.list_tools() == []
-    settings = config("stepsearch_mcp")
+    settings = config("tavily")
     listed = await provider.list_tools()
     assert {tool.name for tool in listed} == {"web_search", "web_fetch"}
     assert all(tool.metadata.get("visibility") == "visible" for tool in listed)
@@ -223,31 +198,34 @@ async def test_provider_visibility_follows_reload_and_validates_before_network()
         ToolInvocation(tool_name="web_fetch", arguments={"url": "file:///secret"}, session_id="a")
     )
     assert not result.success
-    assert not mcp.calls
+    assert not calls
 
 
 @pytest.mark.asyncio
 async def test_service_definition_requires_task_assignment_and_revocation_blocks_calls():
     settings = create_default_model_config(ModelConfig)
-    settings.web = WebConfig(services={"step": {"adapter": "stepsearch_mcp", "server_ref": "stepsearch"}})
-    mcp = FakeMCP({"results": []})
+    settings.web = WebConfig(services={"tavily_svc": {"adapter": "tavily", "api_key": "test-secret"}})
+    calls = []
+    service = WebSearchService(
+        transport=httpx.MockTransport(lambda req: (calls.append(req), httpx.Response(200, json={"results": []}))[1])
+    )
     provider = WebSearchToolProvider(
-        WebSearchService(mcp), lambda: resolve_web_search_config(settings.web, settings.model_task_config.web_search)
+        service, lambda: resolve_web_search_config(settings.web, settings.model_task_config.web_search)
     )
     invocation = ToolInvocation(tool_name="web_search", arguments={"query": "test"}, session_id="a")
     assert await provider.list_tools() == []
     assert not (await provider.invoke(invocation)).success
-    assert not mcp.calls
+    assert not calls
 
-    settings.model_task_config.web_search.model_list = ["step"]
+    settings.model_task_config.web_search.model_list = ["tavily_svc"]
     assert {tool.name for tool in await provider.list_tools()} == {"web_search", "web_fetch"}
     assert (await provider.invoke(invocation)).success
-    assert len(mcp.calls) == 1
+    assert len(calls) == 1
 
     settings.model_task_config.web_search.model_list = []
     assert await provider.list_tools() == []
     assert not (await provider.invoke(invocation)).success
-    assert len(mcp.calls) == 1
+    assert len(calls) == 1
 
 
 def test_task_rejects_llm_name_instead_of_search_service():
@@ -260,13 +238,16 @@ def test_task_rejects_llm_name_instead_of_search_service():
 
 @pytest.mark.asyncio
 async def test_missing_or_mismatched_session_is_rejected_before_network():
-    mcp = FakeMCP()
-    provider = WebSearchToolProvider(WebSearchService(mcp), lambda: config("stepsearch_mcp"))
+    calls = []
+    service = WebSearchService(
+        transport=httpx.MockTransport(lambda req: (calls.append(req), httpx.Response(200, json={"results": []}))[1])
+    )
+    provider = WebSearchToolProvider(service, lambda: config("tavily"))
     invocation = ToolInvocation(tool_name="web_search", arguments={"query": "test"})
     assert not (await provider.invoke(invocation)).success
     invocation.session_id = "a"
     assert not (await provider.invoke(invocation, ToolExecutionContext(session_id="b"))).success
-    assert not mcp.calls
+    assert not calls
 
 
 @pytest.mark.asyncio

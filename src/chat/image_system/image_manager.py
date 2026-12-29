@@ -16,7 +16,7 @@ from src.common.logger import get_logger
 from src.common.utils.image_path import resolve_stored_image_path, serialize_stored_image_path
 from src.common.utils.utils_image import ImageUtils
 from src.config.config import config_manager
-from src.prompt.prompt_manager import prompt_manager
+from src.common.prompt_i18n import load_prompt
 from src.services.llm_service import LLMServiceClient
 
 install(extra_lines=3)
@@ -471,9 +471,10 @@ class ImageManager:
             logger.info(f"Cleaned mistaken registration state on {fixed_counter} image records")
 
     async def _generate_image_description(self, image_bytes: bytes, image_format: str) -> str:
-        prompt_template = prompt_manager.get_prompt("image_description")
-        prompt_template.add_context("current_time", datetime.now().strftime("%Y-%m-%d %H:%M"))
-        prompt = await prompt_manager.render_prompt(prompt_template)
+        prompt = load_prompt(
+            "image_description",
+            current_time=datetime.now().strftime("%Y-%m-%d %H:%M"),
+        )
         request_bytes, request_image_format, _ = await asyncio.to_thread(
             ImageUtils.prepare_image_for_vlm, image_bytes, image_format
         )

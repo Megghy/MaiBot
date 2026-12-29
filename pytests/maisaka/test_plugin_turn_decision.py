@@ -485,9 +485,7 @@ def test_planner_turn_context_preserves_plugin_direction_and_tool_facts(monkeypa
     assert explicit_preserved["_extra_info_block"] == "直连显式记忆"
 
     generator = object.__new__(BaseMaisakaReplyGenerator)
-    monkeypatch.setattr(generator, "_select_temporary_reply_style", lambda: "")
     monkeypatch.setattr(generator, "_select_reply_style", lambda: "自然口语")
-    monkeypatch.setattr(generator, "_build_reply_attachment_prompt", lambda **kwargs: "")
     retro_ctx = generator._build_retro_template_context(
         chat_history=[],
         reply_message=None,
@@ -603,7 +601,7 @@ async def test_reply_tool_stops_planner_after_success_or_abstain(monkeypatch):
     tool_ctx = BuiltinToolRuntimeContext(engine=SimpleNamespace(), runtime=runtime)
 
     monkeypatch.setattr(reply_tool, "build_reply_monitor_detail", lambda result: {})
-    monkeypatch.setattr(reply_tool, "_build_monitor_metadata", lambda result, reply_id: {"reply_id": reply_id})
+    monkeypatch.setattr(reply_tool, "_build_monitor_metadata", lambda result: {})
     monkeypatch.setattr(reply_tool, "_resolve_reply_quote", AsyncMock(return_value=(False, 0.0)))
     monkeypatch.setattr(reply_tool, "_invoke_before_post_process_hook", AsyncMock(side_effect=lambda ctx, txt, *_: (txt, {"skip_post_process": True})))
     monkeypatch.setattr(reply_tool, "is_bot_self", lambda platform, uid: False)

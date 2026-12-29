@@ -145,25 +145,6 @@ class BotConfig(ConfigBase):
     """别人可能用来称呼麦麦的名字，用于辅助识别提及。"""
 
 
-class PersonalityProfile(ConfigBase):
-    """可手动切换的人设快照。"""
-
-    name: str = Field(min_length=1, pattern=r"\S")
-    """人设名称。"""
-    personality: str
-    """人格和身份设定。"""
-    behavior_style: str
-    """行为风格。"""
-    reply_style: str
-    """表达风格。"""
-    group_chat_prompt: str
-    """群聊提示词。"""
-    private_chat_prompts: str
-    """私聊提示词。"""
-    multiple_reply_style: List[str] = Field(default_factory=list)
-    """备用表达风格。"""
-    multiple_probability: float = Field(default=0, ge=0, le=1)
-    """备用表达风格触发概率。"""
 
 
 class PersonalityConfig(ConfigBase):
@@ -172,18 +153,8 @@ class PersonalityConfig(ConfigBase):
     __ui_parent__ = "bot"
     __ui_label__ = "人格"
 
-    profiles: List[PersonalityProfile] = Field(default_factory=list, json_schema_extra={"x-widget": "custom"})
-    """备选人设库，由 WebUI 保存与切换；运行时使用下方当前人设字段。"""
 
-    selected_profile: str = Field(default="", json_schema_extra={"x-widget": "custom"})
-    """当前编辑的人设名称，空字符串表示尚未存入人设库。"""
 
-    def model_post_init(self, context: Optional[object] = None) -> None:
-        """名称作为切换标识，不能重复。"""
-        super().model_post_init(context)
-        names = [profile.name for profile in self.profiles]
-        if len(names) != len(set(names)):
-            raise ValueError("备选人设名称不能重复")
 
     personality: str = Field(
         default="是女大学生，现在正在上网聊天。一般不包容且善良，但有时候有点一反常态，表现出锐利攻击性。善于用人类的角度思考问题，聊天比较日常。",
@@ -235,42 +206,7 @@ class PersonalityConfig(ConfigBase):
     )
     """麦麦平时说话的风格，例如简短、温和、吐槽或正式。"""
 
-    multiple_reply_style: list[str] = Field(
-        default_factory=lambda: [
-            "你的风格平淡但不失讽刺，很简短,很白话。可以参考贴吧，微博的回复风格。",
-            "用1-2个字进行回复",
-            "用1-2个符号进行回复",
-            "言辭凝練古雅，穿插《論語》經句卻不晦澀，以文言短句為基，輔以淺白語意，持長者溫和風範，全用繁體字表達，具先秦儒者談吐韻致。",
-            "带点翻译腔，但不要太长",
-        ],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "备用表达风格",
-                "en_US": "Alternate reply styles",
-                "ja_JP": "代替返信スタイル",
-            },
-            "advanced": True,
-            "x-widget": "custom",
-        },
-    )
-    """备用说话风格；触发后只影响本次回复。"""
 
-    multiple_probability: float = Field(
-        default=0,
-        ge=0,
-        le=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "临时风格注入概率",
-                "en_US": "Temporary style injection chance",
-                "ja_JP": "一時スタイル注入確率",
-            },
-            "advanced": True,
-            "x-widget": "slider",
-            "step": 0.1,
-        },
-    )
-    """随机启用备用风格的概率；0 表示不随机切换。"""
 
 
 class ImageCacheCleanupConfig(ConfigBase):
@@ -440,69 +376,6 @@ class VisualConfig(ConfigBase):
     """定期清理旧图片缓存，减少磁盘占用。"""
 
 
-class TalkRulesItem(ConfigBase):
-    platform: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "平台",
-                "en_US": "Platform",
-                "ja_JP": "プラットフォーム",
-            },
-        },
-    )
-    """规则作用的平台；留空表示不限定平台，* 表示任意平台。"""
-
-    item_id: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "聊天流 ID",
-                "en_US": "Chat stream ID",
-                "ja_JP": "チャットストリーム ID",
-            },
-        },
-    )
-    """规则作用的群号或用户 ID；留空表示不限定聊天，* 表示任意聊天。"""
-
-    rule_type: Literal["group", "private"] = Field(
-        default="group",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "聊天类型",
-                "en_US": "Chat type",
-                "ja_JP": "チャット種別",
-            },
-            "x-widget": "select",
-            "x-option-descriptions": RULE_TYPE_OPTION_DESCRIPTIONS,
-        },
-    )
-    """规则作用于群聊还是私聊。"""
-
-    time: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "时间段",
-                "en_US": "Time range",
-                "ja_JP": "時間帯",
-            },
-            "x-widget": "talk-time",
-        },
-    )
-    """规则生效时间；留空为兜底，* 为全天，也可填 23:00-02:00。"""
-
-    value: float = Field(
-        default=0.5,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "发言频率",
-                "en_US": "Talk frequency",
-                "ja_JP": "発言頻度",
-            },
-        },
-    )
-    """该规则下的发言频率；0 更安静，1 按正常频率。"""
 
 
 class PrivateReplyPauseRule(ConfigBase):
@@ -670,102 +543,11 @@ class ChatReplyTimingConfig(ConfigBase):
     )
     """开启后，被 @ 时会尽量回复。"""
 
-    no_action_backoff_base_seconds: float = Field(
-        default=15,
-        ge=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "空闲退避基准",
-                "en_US": "Idle backoff base",
-                "ja_JP": "アイドルバックオフ基準",
-            },
-            "x-widget": "input",
-            "x-layout": "inline-right",
-            "x-input-width": "7.5rem",
-            "x-description-display": "icon",
-            "advanced": False,
-        },
-    )
-    """连续决定不回复后，下一次检查前先等多久。"""
 
-    no_action_backoff_cap_seconds: float = Field(
-        default=300,
-        ge=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "空闲退避上限",
-                "en_US": "Idle backoff cap",
-                "ja_JP": "アイドルバックオフ上限",
-            },
-            "x-widget": "input",
-            "x-description-display": "icon",
-            "advanced": True,
-        },
-    )
-    """不回复退避等待的最长时间。"""
 
-    no_action_backoff_start_count: int = Field(
-        default=2,
-        ge=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "空闲退避起点",
-                "en_US": "Idle backoff start",
-                "ja_JP": "アイドルバックオフ開始",
-            },
-            "x-widget": "input",
-            "x-description-display": "icon",
-            "advanced": True,
-        },
-    )
-    """连续几次不回复后开始放慢检查。"""
 
-    no_action_backoff_bypass_pending_count: int = Field(
-        default=6,
-        ge=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "空闲退避绕过消息数",
-                "en_US": "Idle backoff bypass messages",
-                "ja_JP": "アイドルバックオフ迂回メッセージ数",
-            },
-            "x-widget": "input",
-            "x-description-display": "icon",
-            "advanced": True,
-        },
-    )
-    """等待期间新消息达到多少条就立刻重新处理；0 表示不按条数打断等待。"""
 
-    enable_talk_value_rules: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用动态发言频率规则",
-                "en_US": "Enable dynamic talk frequency rules",
-                "ja_JP": "動的な発言頻度ルールを有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """开启后，可以按群聊或时间段单独调整发言频率；私聊不使用频率规则。"""
 
-    talk_value_rules: list[TalkRulesItem] = Field(
-        default_factory=lambda: [
-            TalkRulesItem(platform="", item_id="", rule_type="group", time="00:00-08:59", value=0.8),
-            TalkRulesItem(platform="", item_id="", rule_type="group", time="09:00-18:59", value=1.0),
-        ],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "动态发言频率规则",
-                "en_US": "Dynamic talk frequency rules",
-                "ja_JP": "動的な発言頻度ルール",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """
-    _wrap_动态发言频率规则；可让麦麦在某些群或时段更活跃或更安静。旧的私聊频率规则不再生效。
-    """
 
 
 class ChatReplyStyleConfig(ConfigBase):
@@ -927,84 +709,10 @@ class ChatConfig(ConfigBase):
     """如何回复、引用回复与聊天 Prompt 配置。"""
 
 
-class AttentionDriftConfig(ConfigBase):
-    """注意力漂移实验功能配置。"""
-
-    __ui_label__ = "注意力漂移"
-    __ui_icon__ = "sparkles"
-
-    enabled: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "注意力漂移模式",
-                "en_US": "Attention drift mode",
-                "ja_JP": "注意ドリフトモード",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """开启后，麦麦会更容易被有趣的新话题、梗或反差点吸引，但仍需保持上下文可理解。"""
-
-    drift_level: Literal["subtle", "active", "scattered", "wild"] = Field(
-        default="scattered",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "漂移档位",
-                "en_US": "Drift level",
-                "ja_JP": "ドリフト段階",
-            },
-            "x-widget": "discrete-slider",
-            "x-option-labels": ATTENTION_DRIFT_LEVEL_OPTION_LABELS,
-            "x-option-descriptions": ATTENTION_DRIFT_LEVEL_OPTION_DESCRIPTIONS,
-            "x-row": "attention-drift-style",
-        },
-    )
-    """控制注意力漂移的整体表现档位，而不是用数值概率描述。"""
-
-    anchor_policy: Literal["strict", "balanced", "loose"] = Field(
-        default="balanced",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "回钩策略",
-                "en_US": "Anchor policy",
-                "ja_JP": "アンカー方針",
-            },
-            "x-widget": "discrete-slider",
-            "x-option-labels": ATTENTION_DRIFT_ANCHOR_OPTION_LABELS,
-            "x-option-descriptions": ATTENTION_DRIFT_ANCHOR_OPTION_DESCRIPTIONS,
-            "x-row": "attention-drift-style",
-        },
-    )
-    """控制话题漂移后需要多强地回到当前聊天上下文。"""
-
-    reaction_style: Literal["reserved", "natural", "lively"] = Field(
-        default="lively",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "短反应风格",
-                "en_US": "Short reaction style",
-                "ja_JP": "短い反応スタイル",
-            },
-            "x-widget": "discrete-slider",
-            "x-option-labels": ATTENTION_DRIFT_REACTION_OPTION_LABELS,
-            "x-option-descriptions": ATTENTION_DRIFT_REACTION_OPTION_DESCRIPTIONS,
-            "x-row": "attention-drift-reaction",
-        },
-    )
-    """控制短句、吐槽、语气词等短反应在漂移风格中的使用方式。"""
 
 
-class GroupAttentionDriftConfig(AttentionDriftConfig):
-    """群聊注意力漂移配置。"""
-
-    __ui_label__ = "群聊注意力漂移"
 
 
-class PrivateAttentionDriftConfig(AttentionDriftConfig):
-    """私聊注意力漂移配置。"""
-
-    __ui_label__ = "私聊注意力漂移"
 
 
 class CapabilitiesConfig(ConfigBase):
@@ -1054,31 +762,7 @@ class CapabilitiesConfig(ConfigBase):
     )
     """工具结果达到多少字时才触发整理，仅在开启“超长工具结果整理”时生效；调低会更频繁地整理，调高则更多原文留在上下文里。"""
 
-    planner_subagent: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "子代理任务派发",
-                "en_US": "Delegate tasks to sub-agents",
-                "ja_JP": "サブエージェントへのタスク委任",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """给 Planner 提供 subagent 工具：把自包含的查询或整理任务交给子代理，子代理在独立上下文里多轮调用被授权的工具，只把结论交还给 Planner。"""
 
-    advanced_sub_agent: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "高级子代理",
-                "en_US": "Advanced sub-agents",
-                "ja_JP": "高度なサブエージェント",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """子代理改为在后台运行：派发后立刻返回任务 id，麦麦可以继续聊天，子代理结束时结论作为一条新消息送回并唤醒 Planner；同时提供查看和终止后台任务的工具。需要先开启“子代理任务派发”。"""
 
 
 class ExperimentalConfig(ConfigBase):
@@ -1088,18 +772,6 @@ class ExperimentalConfig(ConfigBase):
     __ui_advanced__ = True
     __ui_order__ = 140
 
-    passive_replyer: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "被动式 replyer",
-                "en_US": "Passive replyer",
-                "ja_JP": "受動型 replyer",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """仅作用于普通聊天模式：Planner 不调用工具而输出正文时，将正文作为自然语言指导启动一次回复；篇幅、表达偏好和插件相关需求直接写入指导，引用与附件由并行回复补充器编排。关闭时使用原有 reply 工具。切换从下一轮思考生效，Focus 不受影响。"""
 
     unified_retro_replyer: bool = Field(
         default=False,
@@ -1114,81 +786,11 @@ class ExperimentalConfig(ConfigBase):
         },
     )
 
-    group_attention_drift: GroupAttentionDriftConfig = Field(
-        default_factory=GroupAttentionDriftConfig,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "群聊注意力漂移",
-                "en_US": "Group chat attention drift",
-                "ja_JP": "グループチャットの注意ドリフト",
-            },
-        },
-    )
-    """群聊注意力漂移实验模式；让麦麦在群聊中表现出更活跃的联想和轻微话题漂移。"""
 
-    private_attention_drift: PrivateAttentionDriftConfig = Field(
-        default_factory=PrivateAttentionDriftConfig,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "私聊注意力漂移",
-                "en_US": "Private chat attention drift",
-                "ja_JP": "個人チャットの注意ドリフト",
-            },
-        },
-    )
-    """私聊注意力漂移实验模式；让麦麦在私聊中表现出更活跃的联想和轻微话题漂移。"""
 
-    focus_mode: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "Focus 模式",
-                "en_US": "Focus mode",
-                "ja_JP": "Focus モード",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """让同组聊天共享一个持续思考的 Planner；全部消息共同进入上下文，工具通过 session_id 指定处理目标。"""
 
-    focus_on_private: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "私聊启用 Focus",
-                "en_US": "Focus private chats",
-                "ja_JP": "私聊で Focus を有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """Focus 模式是否也作用于私聊。"""
 
-    focus_chat_whitelist: list["TargetItem"] = Field(
-        default_factory=list,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "Focus 白名单",
-                "en_US": "Focus whitelist",
-                "ja_JP": "Focus ホワイトリスト",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_Focus 白名单。配置后只有命中的群聊或私聊会进入 Focus；留空表示所有符合聊天类型开关的聊天都可进入 Focus。"""
 
-    focus_groups: list["ChatStreamGroup"] = Field(
-        default_factory=list,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "Focus 共享组",
-                "en_US": "Focus sharing groups",
-                "ja_JP": "Focus 共有グループ",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_同组聊天共享 Planner 与完整上下文，不同组独立运行；未匹配的聊天各自形成独立组。"""
 
 
 class MessageReceiveConfig(ConfigBase):
@@ -1421,18 +1023,6 @@ class EmojiConfig(ConfigBase):
     __ui_label__ = "表情包"
     __ui_order__ = 40
 
-    use_new_send_logic: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "采用新表情包发送逻辑",
-                "en_US": "Use new emoji sending logic",
-                "ja_JP": "新しい絵文字送信方式を使用",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """开启后由思考模型直接查看并挑选表情包，在文字回复后发送，需要思考模型支持视觉；关闭时沿用独立选择并发送表情包的旧方式。"""
 
     emoji_send_num: int = Field(
         default=25,
@@ -1463,19 +1053,6 @@ class EmojiConfig(ConfigBase):
     )
     """最多保存多少个可用表情。"""
 
-    do_replace: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "满额后替换旧表情",
-                "en_US": "Replace old emojis when full",
-                "ja_JP": "上限到達時に古い絵文字を置換",
-            },
-            "x-widget": "switch",
-            "advanced": True,
-        },
-    )
-    """表情满了以后是否用新表情替换旧表情。"""
 
     check_interval: int = Field(
         default=10,
@@ -1490,18 +1067,6 @@ class EmojiConfig(ConfigBase):
     )
     """每隔多少分钟检查一次表情库状态。"""
 
-    steal_emoji: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "收集聊天表情",
-                "en_US": "Collect chat emojis",
-                "ja_JP": "チャット絵文字を収集",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否从聊天中自动收集别人发的表情。"""
 
     max_emoji_size_mb: float = Field(
         default=5.0,
@@ -1518,119 +1083,13 @@ class EmojiConfig(ConfigBase):
     )
     """收集表情时允许的最大文件大小；0 表示不限。"""
 
-    content_filtration: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用内容过滤",
-                "en_US": "Enable content filtering",
-                "ja_JP": "内容フィルタリングを有効化",
-            },
-            "advanced": True,
-            "x-widget": "switch",
-        },
-    )
-    """开启后只保存内容合适的表情。"""
 
     cache_cleanup: EmojiCacheCleanupConfig = Field(default_factory=EmojiCacheCleanupConfig)
     """定期清理未注册表情包缓存，减少磁盘占用；已注册表情包不会被清理。"""
 
 
-class KeywordRuleConfig(ConfigBase):
-    """关键词规则配置类"""
-
-    keywords: list[str] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "关键词",
-                "en_US": "Keywords",
-                "ja_JP": "キーワード",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """要匹配的关键词；命中任意一个即可触发。"""
-
-    regex: list[str] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "正则表达式",
-                "en_US": "Regular expressions",
-                "ja_JP": "正規表現",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """要匹配的正则表达式；适合复杂文本规则。"""
-
-    reaction: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "反应提示",
-                "en_US": "Reaction prompt",
-                "ja_JP": "リアクションプロンプト",
-            },
-            "x-widget": "textarea",
-        },
-    )
-    """命中后给麦麦看的提示内容，不会直接当作消息发送。"""
-
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证配置"""
-        if not self.keywords and not self.regex:
-            raise ValueError("关键词规则必须至少包含keywords或regex中的一个")
-
-        if not self.reaction:
-            raise ValueError("关键词规则必须包含reaction")
-
-        for pattern in self.regex:
-            try:
-                re.compile(pattern)
-            except re.error as e:
-                raise ValueError(f"无效的正则表达式 '{pattern}': {str(e)}") from e
-        return super().model_post_init(context)
 
 
-class KeywordReactionConfig(ConfigBase):
-    """关键词配置类"""
-
-    __ui_parent__ = "message_receive"
-
-    keyword_rules: list[KeywordRuleConfig] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "关键词规则",
-                "en_US": "Keyword rules",
-                "ja_JP": "キーワードルール",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """命中关键词后，给麦麦追加一段固定反应提示。"""
-
-    regex_rules: list[KeywordRuleConfig] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "正则规则",
-                "en_US": "Regex rules",
-                "ja_JP": "正規表現ルール",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """命中正则规则后，给麦麦追加一段固定反应提示。"""
-
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证配置"""
-        for rule in self.keyword_rules + self.regex_rules:
-            if not isinstance(rule, KeywordRuleConfig):
-                raise ValueError(f"规则必须是KeywordRuleConfig类型，而不是{type(rule).__name__}")
-        return super().model_post_init(context)
 
 
 class ResponsePostProcessConfig(ConfigBase):
@@ -1672,120 +1131,6 @@ class ResponsePostProcessConfig(ConfigBase):
     """模拟打字等待时间；0 最快，1 默认，2 更慢。"""
 
 
-class ChineseTypoConfig(ConfigBase):
-    """中文错别字配置类"""
-
-    __ui_parent__ = "response_post_process"
-
-    enable: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用错别字",
-                "en_US": "Enable typos",
-                "ja_JP": "誤字生成を有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """让麦麦偶尔打错字，更像真人聊天。"""
-
-    enable_correction_quote: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "错别字纠正时引用原消息",
-                "en_US": "Quote typo message when correcting",
-                "ja_JP": "誤字訂正時に元メッセージを引用",
-            },
-            "x-widget": "switch",
-            "x-row": "typo-correction-quote",
-        },
-    )
-    """纠正错别字时，是否引用上一条包含错别字的消息。"""
-
-    correction_quote_probability: float = Field(
-        default=1.0,
-        ge=0,
-        le=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "错别字纠正引用概率",
-                "en_US": "Typo correction quote chance",
-                "ja_JP": "誤字訂正の引用確率",
-            },
-            "x-widget": "slider",
-            "x-row": "typo-correction-quote",
-            "step": 0.01,
-            "advanced": True,
-        },
-    )
-    """生成纠正消息时，引用上一条错别字消息的概率。"""
-
-    error_rate: float = Field(
-        default=0.01,
-        ge=0,
-        le=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "单字错字概率",
-                "en_US": "Single-character typo chance",
-                "ja_JP": "単字誤字確率",
-            },
-            "x-widget": "slider",
-            "step": 0.01,
-            "advanced": True,
-        },
-    )
-    """单个字被替换成错字的概率。"""
-
-    min_freq: int = Field(
-        default=9,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "最小字频",
-                "en_US": "Minimum character frequency",
-                "ja_JP": "最小文字頻度",
-            },
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """只对常见程度达到该值的字尝试制造错字。"""
-
-    tone_error_rate: float = Field(
-        default=0.1,
-        ge=0,
-        le=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "声调错字概率",
-                "en_US": "Tone typo chance",
-                "ja_JP": "声調誤字確率",
-            },
-            "x-widget": "slider",
-            "step": 0.1,
-            "advanced": True,
-        },
-    )
-    """按相近声调制造错字的概率。"""
-
-    word_replace_rate: float = Field(
-        default=0.006,
-        ge=0,
-        le=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "整词替换概率",
-                "en_US": "Word replacement chance",
-                "ja_JP": "単語置換確率",
-            },
-            "x-widget": "slider",
-            "step": 0.001,
-            "advanced": True,
-        },
-    )
-    """整词被替换成错词的概率。"""
 
 
 class ResponseSplitterConfig(ConfigBase):
@@ -1793,7 +1138,7 @@ class ResponseSplitterConfig(ConfigBase):
 
     __ui_parent__ = "response_post_process"
 
-    mode: Literal["rule", "llm"] = Field(
+    mode: Literal["rule"] = Field(
         default="rule",
         json_schema_extra={
             "label": {
@@ -1802,10 +1147,10 @@ class ResponseSplitterConfig(ConfigBase):
                 "ja_JP": "分割モード",
             },
             "x-widget": "select",
-            "options": ["rule", "llm"],
+            "options": ["rule"],
         },
     )
-    """规则断句或使用 LLM 按语义断句。"""
+    """规则断句模式。"""
 
     enable: bool = Field(
         default=True,
@@ -2118,23 +1463,6 @@ class LogConfig(ConfigBase):
     """单独设置某些第三方库的日志等级。"""
 
 
-class TelemetryConfig(ConfigBase):
-    """遥测配置类"""
-
-    __ui_parent__ = "debug"
-
-    enable: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用遥测",
-                "en_US": "Enable telemetry",
-                "ja_JP": "テレメトリを有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否发送匿名运行统计；关闭不影响正常使用。"""
 
 
 class DebugConfig(ConfigBase):
@@ -2156,18 +1484,6 @@ class DebugConfig(ConfigBase):
     )
     """按旧版（0.12.x）的方式组织 replyer 提示词：全部回复指令集中在一份完整模板里，用块占位符填充，群聊/私聊/简短回复各用一套模板，并整段作为一条 user 消息发送。仅检查实际分配给 replyer 的模型：名称或标识包含 mai_replier（兼容 mai-replier），或为 v2p1-contract、v2p1-raw 时自动开启且不可关闭；解除这些模型的 replyer 分配后清除自动开关，未分配的模型不影响此设置。其他模型可手动开启。"""
 
-    enable_console_input: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用终端输入",
-                "en_US": "Enable console input",
-                "ja_JP": "ターミナル入力を有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """在交互式终端中启用本地消息和指令输入。"""
 
     show_maisaka_thinking: bool = Field(
         default=False,
@@ -2571,399 +1887,19 @@ class WebUIConfig(ConfigBase):
     )
     """限制 WebUI 访问外部 URL，降低访问内网地址的风险。"""
 
-class MCPAuthorizationConfig(ConfigBase):
-    """MCP HTTP 认证配置。"""
 
-    mode: Literal["none", "bearer"] = Field(
-        default="none",
-        json_schema_extra={
-            "label": {"zh_CN": "认证方式"},
-            "x-widget": "select",
-            "x-option-labels": {
-                "none": "无认证",
-                "bearer": "Bearer Token",
-            },
-        },
-    )
-    """MCP HTTP 认证方式；none 表示不认证。"""
 
-    bearer_token: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "Bearer Token"},
-            "x-widget": "password",
-        },
-    )
-    """Bearer 认证令牌，只在 mode 为 bearer 时使用。"""
 
-class MCPRootItemConfig(ConfigBase):
-    """单个 MCP Root 配置。"""
 
-    enabled: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {"zh_CN": "启用 Root"},
-            "x-widget": "switch",
-        },
-    )
-    """是否启用这个 Root。"""
 
-    uri: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "Root URI"},
-            "x-widget": "input",
-        },
-    )
-    """Root 的 URI，文件夹一般写 file:/// 开头的路径。"""
 
-    name: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "显示名称"},
-            "x-widget": "input",
-        },
-    )
-    """这个 Root 在 MCP 里的显示名称。"""
 
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证单个 Root 配置。
 
-        Args:
-            context: Pydantic 传入的上下文对象。
 
-        Returns:
-            None
-        """
 
-        if self.enabled and not self.uri.strip():
-            raise ValueError("启用的 MCP Root 必须填写 uri")
-        return super().model_post_init(context)
 
 
-class MCPRootsConfig(ConfigBase):
-    """MCP Roots 能力配置。"""
 
-    enable: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {"zh_CN": "启用 Roots"},
-            "x-widget": "switch",
-        },
-    )
-    """是否向 MCP 服务器暴露 Roots 能力。"""
-
-    items: list[MCPRootItemConfig] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {"zh_CN": "Root 列表"},
-            "x-widget": "custom",
-        },
-    )
-    """允许 MCP 服务器看到的目录或资源列表。"""
-
-
-class MCPSamplingConfig(ConfigBase):
-    """MCP Sampling 能力配置。"""
-
-    enable: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {"zh_CN": "启用 Sampling"},
-            "x-widget": "switch",
-        },
-    )
-    """是否声明支持 MCP Sampling。"""
-
-    task_name: str = Field(
-        default="planner",
-        json_schema_extra={
-            "label": {"zh_CN": "模型任务"},
-            "x-widget": "input",
-        },
-    )
-    """MCP Sampling 调用模型时使用的任务名。"""
-
-    tool_support: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {"zh_CN": "允许 Sampling 使用工具"},
-            "x-widget": "switch",
-        },
-    )
-    """Sampling 过程中是否允许继续使用工具。"""
-
-
-class MCPElicitationConfig(ConfigBase):
-    """MCP Elicitation 能力配置。"""
-
-    enable: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {"zh_CN": "启用 Elicitation（暂未支持）"},
-            "x-widget": "switch",
-            "advanced": True,
-        },
-    )
-    """是否声明支持 MCP Elicitation。"""
-
-    allow_form: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {"zh_CN": "允许表单请求"},
-            "x-widget": "switch",
-            "advanced": True,
-        },
-    )
-    """是否允许 MCP 服务器请求填写表单。"""
-
-    allow_url: bool = Field(
-        default=False,
-        json_schema_extra={
-            "label": {"zh_CN": "允许 URL 请求"},
-            "x-widget": "switch",
-            "advanced": True,
-        },
-    )
-    """是否允许 MCP 服务器请求打开 URL。"""
-
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证 Elicitation 配置。
-
-        Args:
-            context: Pydantic 传入的上下文对象。
-
-        Returns:
-            None
-        """
-
-        if self.enable and not (self.allow_form or self.allow_url):
-            raise ValueError("启用 MCP Elicitation 时至少需要允许一种模式")
-        return super().model_post_init(context)
-
-
-class MCPClientConfig(ConfigBase):
-    """MCP 客户端宿主能力配置。"""
-
-    client_name: str = Field(
-        default="MaiBot",
-        json_schema_extra={
-            "label": {"zh_CN": "客户端名称"},
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """对 MCP 服务器展示的客户端名称。"""
-
-    client_version: str = Field(
-        default="1.0.0",
-        json_schema_extra={
-            "label": {"zh_CN": "客户端版本"},
-            "x-widget": "input",
-            "advanced": True,
-        },
-    )
-    """对 MCP 服务器展示的客户端版本。"""
-
-    roots: MCPRootsConfig = Field(
-        default_factory=MCPRootsConfig,
-        json_schema_extra={"label": {"zh_CN": "Roots 能力"}, "advanced": True},
-    )
-    """是否向 MCP 服务器提供可访问的文件根目录。"""
-
-    sampling: MCPSamplingConfig = Field(
-        default_factory=MCPSamplingConfig,
-        json_schema_extra={"label": {"zh_CN": "Sampling 能力"}, "advanced": True},
-    )
-    """是否允许 MCP 服务器请求麦麦调用模型。"""
-
-    elicitation: MCPElicitationConfig = Field(
-        default_factory=MCPElicitationConfig,
-        json_schema_extra={"label": {"zh_CN": "Elicitation 能力"}, "advanced": True},
-    )
-    """是否允许 MCP 服务器向麦麦请求补充信息。"""
-
-
-class MCPServerItemConfig(ConfigBase):
-    """单个 MCP 服务器配置。"""
-
-    name: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "服务名称"},
-            "x-widget": "input",
-        },
-    )
-    """MCP 服务器名称，必须唯一。"""
-
-    enabled: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {"zh_CN": "启用服务"},
-            "x-widget": "switch",
-        },
-    )
-    """是否启用这个 MCP 服务器。"""
-
-    transport: Literal["stdio", "streamable_http", "sse"] = Field(
-        default="stdio",
-        json_schema_extra={
-            "label": {"zh_CN": "传输方式"},
-            "x-widget": "select",
-            "x-option-labels": {
-                "stdio": "本地命令（stdio）",
-                "streamable_http": "远程 HTTP",
-                "sse": "旧版 SSE",
-            },
-        },
-    )
-    """连接方式；本地命令通常用 stdio，远程服务用 HTTP/SSE。"""
-
-    command: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "启动命令"},
-            "x-widget": "input",
-        },
-    )
-    """stdio 模式下启动服务器的命令。"""
-
-    args: list[str] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {"zh_CN": "命令参数"},
-            "x-widget": "custom",
-        },
-    )
-    """stdio 模式下传给命令的参数。"""
-
-    env: dict[str, str] = Field(
-        default_factory=lambda: {},
-        json_schema_extra={
-            "label": {"zh_CN": "环境变量"},
-            "x-widget": "custom",
-        },
-    )
-    """stdio 模式下额外传入的环境变量。"""
-
-    url: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {"zh_CN": "服务 URL"},
-            "x-widget": "input",
-        },
-    )
-    """HTTP 或 SSE 模式下的服务器地址。"""
-
-    headers: dict[str, str] = Field(
-        default_factory=lambda: {},
-        json_schema_extra={
-            "label": {"zh_CN": "请求 Headers"},
-            "x-widget": "custom",
-        },
-    )
-    """HTTP/SSE 请求时附加的请求头。"""
-
-    http_timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        json_schema_extra={
-            "label": {"zh_CN": "HTTP 请求超时"},
-            "x-widget": "number",
-        },
-    )
-    """HTTP 请求多久没响应就算超时。"""
-
-    read_timeout_seconds: float = Field(
-        default=300.0,
-        gt=0,
-        json_schema_extra={
-            "label": {"zh_CN": "会话读取超时"},
-            "x-widget": "number",
-        },
-    )
-    """连接建立后，等服务器消息的最长时间。"""
-
-    authorization: MCPAuthorizationConfig = Field(
-        default_factory=MCPAuthorizationConfig,
-        json_schema_extra={"label": {"zh_CN": "远程认证"}},
-    )
-    """HTTP/SSE 连接的认证设置。"""
-
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证 MCP 服务器配置。
-
-        Args:
-            context: Pydantic 传入的上下文对象。
-
-        Returns:
-            None
-        """
-
-        if not self.enabled:
-            return super().model_post_init(context)
-
-        if not self.name.strip():
-            raise ValueError("MCPServerItemConfig.name 不能为空")
-
-        if self.transport == "stdio" and not self.command.strip():
-            raise ValueError(f"MCP 服务器 {self.name} 使用 stdio 时必须填写 command")
-
-        if self.transport == "streamable_http" and not self.url.strip():
-            raise ValueError(f"MCP 服务器 {self.name} 使用 streamable_http 时必须填写 url")
-
-        if self.transport == "sse" and not self.url.strip():
-            raise ValueError(f"MCP 服务器 {self.name} 使用 sse 时必须填写 url")
-
-        if self.authorization.mode == "bearer" and not self.authorization.bearer_token.strip():
-            raise ValueError(f"MCP 服务器 {self.name} 使用 bearer 认证时必须填写 bearer_token")
-
-        return super().model_post_init(context)
-
-
-class MCPConfig(ConfigBase):
-    """MCP 总配置。"""
-
-    __ui_parent__ = "maisaka"
-
-    enable: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {"zh_CN": "启用 MCP"},
-            "x-widget": "switch",
-        },
-    )
-    """是否启用 MCP 工具接入能力。"""
-
-    client: MCPClientConfig = Field(
-        default_factory=MCPClientConfig,
-        json_schema_extra={"label": {"zh_CN": "客户端高级能力"}, "advanced": True},
-    )
-    """麦麦作为 MCP 客户端时声明的能力。"""
-
-    servers: list[MCPServerItemConfig] = Field(
-        default_factory=lambda: [],
-        json_schema_extra={
-            "label": {"zh_CN": "MCP 服务"},
-            "x-widget": "custom",
-        },
-    )
-    """_wrap_要连接的 MCP 服务器列表。"""
-
-    def model_post_init(self, context: Optional[dict] = None) -> None:
-        """验证 MCP 总配置。
-
-        Args:
-            context: Pydantic 传入的上下文对象。
-
-        Returns:
-            None
-        """
-
-        server_names = [server.name.strip() for server in self.servers if server.enabled and server.name.strip()]
-        if len(server_names) != len(set(server_names)):
-            raise ValueError("MCP 配置中的服务器名称不能重复")
-        return super().model_post_init(context)
 
 
 class CommandPermissionConfig(ConfigBase):
@@ -3023,175 +1959,6 @@ class PluginConfig(ConfigBase):
     """在命令管理中停用的命令 ID 列表（格式为 plugin_id.command_name，内置命令为 core.clear）。"""
 
 
-class PluginRuntimeRenderConfig(ConfigBase):
-    """插件运行时浏览器渲染配置。"""
-
-    enabled: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启用浏览器渲染",
-                "en_US": "Enable browser rendering",
-                "ja_JP": "ブラウザ描画を有効化",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否允许插件使用浏览器渲染能力。"""
-
-    browser_ws_endpoint: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "浏览器调试地址",
-                "en_US": "Browser debug endpoint",
-                "ja_JP": "ブラウザデバッグアドレス",
-            },
-            "x-widget": "input",
-        },
-    )
-    """已有 Chrome/Chromium 的调试地址；留空则自动启动。"""
-
-    executable_path: str = Field(
-        default="",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "浏览器程序路径",
-                "en_US": "Browser executable path",
-                "ja_JP": "ブラウザ実行ファイルパス",
-            },
-            "x-widget": "input",
-        },
-    )
-    """浏览器程序路径；留空自动查找。"""
-
-    browser_install_root: str = Field(
-        default="data/playwright-browsers",
-        json_schema_extra={
-            "label": {
-                "zh_CN": "浏览器安装目录",
-                "en_US": "Browser install directory",
-                "ja_JP": "ブラウザインストール先",
-            },
-            "x-widget": "input",
-        },
-    )
-    """自动下载浏览器时保存的位置。"""
-
-    headless: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "无界面运行",
-                "en_US": "Run headless",
-                "ja_JP": "画面なしで実行",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """是否隐藏浏览器窗口运行。"""
-
-    launch_args: list[str] = Field(
-        default_factory=lambda: [
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--disable-setuid-sandbox",
-            "--no-sandbox",
-            "--no-zygote",
-        ],
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启动参数",
-                "en_US": "Launch arguments",
-                "ja_JP": "起動引数",
-            },
-            "x-widget": "custom",
-        },
-    )
-    """启动浏览器时附加的命令参数。"""
-
-    concurrency_limit: int = Field(
-        default=2,
-        ge=1,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "并发渲染数",
-                "en_US": "Concurrent renders",
-                "ja_JP": "同時描画数",
-            },
-            "x-widget": "number",
-        },
-    )
-    """同时最多运行多少个渲染任务。"""
-
-    startup_timeout_sec: float = Field(
-        default=20.0,
-        gt=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "启动超时秒数",
-                "en_US": "Startup timeout seconds",
-                "ja_JP": "起動タイムアウト秒数",
-            },
-            "x-widget": "number",
-        },
-    )
-    """浏览器启动或连接的最长等待时间。"""
-
-    render_timeout_sec: float = Field(
-        default=15.0,
-        gt=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "渲染超时秒数",
-                "en_US": "Render timeout seconds",
-                "ja_JP": "描画タイムアウト秒数",
-            },
-            "x-widget": "number",
-        },
-    )
-    """单次渲染任务的最长等待时间。"""
-
-    auto_download_chromium: bool = Field(
-        default=True,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "自动下载 Chromium",
-                "en_US": "Auto download Chromium",
-                "ja_JP": "Chromium を自動ダウンロード",
-            },
-            "x-widget": "switch",
-        },
-    )
-    """找不到浏览器时是否自动下载 Chromium。"""
-
-    download_connection_timeout_sec: float = Field(
-        default=120.0,
-        gt=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "下载连接超时秒数",
-                "en_US": "Download connection timeout seconds",
-                "ja_JP": "ダウンロード接続タイムアウト秒数",
-            },
-            "x-widget": "number",
-        },
-    )
-    """下载 Chromium 时的连接超时时间。"""
-
-    restart_after_render_count: int = Field(
-        default=200,
-        ge=0,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "渲染后重启次数",
-                "en_US": "Restart after render count",
-                "ja_JP": "描画後の再起動回数",
-            },
-            "x-widget": "number",
-        },
-    )
-    """渲染多少次后重启浏览器；0 表示不自动重启。"""
 
 
 class PluginRuntimeConfig(ConfigBase):
@@ -3280,17 +2047,6 @@ class PluginRuntimeConfig(ConfigBase):
     自定义插件通信 Socket 路径；留空自动生成。
     """
 
-    render: PluginRuntimeRenderConfig = Field(
-        default_factory=PluginRuntimeRenderConfig,
-        json_schema_extra={
-            "label": {
-                "zh_CN": "浏览器渲染",
-                "en_US": "Browser rendering",
-                "ja_JP": "ブラウザ描画",
-            },
-        },
-    )
-    """插件需要网页截图或渲染时使用的浏览器配置。"""
 
 
 class ChatMemoryRerankConfig(ConfigBase):

@@ -72,40 +72,42 @@ class DummyDBSession:
         return []
 
 
-def get_db_session():
+def get_db_session(*args, **kwargs):
     return DummyDBSession()
 
 
-def get_manual_db_session():
+def get_manual_db_session(*args, **kwargs):
     return DummyDBSession()
 
 
 class DummySelect:
-    def __init__(self, model):
-        self.model = model
+    def __init__(self, *models):
+        self.models = models
 
     def filter_by(self, **kwargs):
         return self
 
-    def where(self, condition):
+    def where(self, *conditions):
+        return self
+
+    def order_by(self, *args):
         return self
 
     def limit(self, n):
         return self
 
 
-def select(model):
-    return DummySelect(model)
+def select(*models):
+    return DummySelect(*models)
 
 
 async def dummy_get_voice_text(binary_data):
     return None  # 可以根据需要返回模拟的文本结果
 
 
-class DummyPersonUtils:
-    @staticmethod
-    def get_person_info_by_user_id_and_platform(user_id, platform):
-        return None  # 可以根据需要返回模拟的用户信息
+class DummyChatManager:
+    last_messages = {}
+    sessions = {}
 
 
 def setup_mocks(monkeypatch):
@@ -129,8 +131,12 @@ def setup_mocks(monkeypatch):
     emoji_manager_mod = _stub_module("src.emoji_system.emoji_manager")
     emoji_manager_mod.emoji_manager = None  # 可以根据需要添加更多的属性或方法
 
+    class DummyImageManager:
+        async def get_image_description(self, *args, **kwargs):
+            return None
+
     image_manager_mod = _stub_module("src.chat.image_system.image_manager")
-    image_manager_mod.image_manager = None  # 可以根据需要添加更多的属性或方法
+    image_manager_mod.image_manager = DummyImageManager()
 
     msg_utils_mod = _stub_module("src.common.utils.utils_message")
     msg_utils_mod.MessageUtils = None  # 可以根据需要添加更多的属性或方法
@@ -138,8 +144,8 @@ def setup_mocks(monkeypatch):
     voice_utils_mod = _stub_module("src.common.utils.utils_voice")
     voice_utils_mod.get_voice_text = dummy_get_voice_text
 
-    person_utils_mod = _stub_module("src.common.utils.utils_person")
-    person_utils_mod.PersonUtils = DummyPersonUtils
+    chat_manager_mod = _stub_module("src.chat.message_receive.chat_manager")
+    chat_manager_mod.chat_manager = DummyChatManager()
 
 
 def load_message_via_file(monkeypatch):
@@ -219,7 +225,8 @@ async def test_image(monkeypatch):
     msg.raw_message = MessageSequence(components=[])
     msg.raw_message.components = [ImageComponent(binary_hash="image_hash"), TextComponent("Hello, world!")]
     await msg.process()
-    assert msg.processed_plain_text == "[一张图片，网卡了加载不出来] Hello, world!"
+    assert msg.raw_message.components[0].content == ""
+    assert msg.processed_plain_text.strip() == "Hello, world!"
 
 
 @pytest.mark.asyncio
@@ -230,7 +237,7 @@ async def test_emoji(monkeypatch):
     msg.raw_message = MessageSequence(components=[])
     msg.raw_message.components = [EmojiComponent(binary_hash="emoji_hash"), TextComponent("Hello, world!")]
     await msg.process()
-    assert msg.processed_plain_text == "[一个表情，网卡了加载不出来] Hello, world!"
+    assert msg.processed_plain_text == "[表情包] Hello, world!"
 
 
 @pytest.mark.asyncio
@@ -279,13 +286,17 @@ async def test_reply_component_success(monkeypatch):
         def first(inner_self):
             class DummyRecord:
                 processed_plain_text = "原消息内容"
+                raw_content = b""
                 user_cardname = "cardname123"
                 user_nickname = "nickname123"
                 user_id = "userid123"
 
             return DummyRecord()
 
-    module_msg.get_db_session = lambda: DummyDBSessionWithReply()
+        def all(inner_self):
+            return [inner_self.first()]
+
+    module_msg.get_db_session = lambda *args, **kwargs: DummyDBSessionWithReply()
     msg = SessionMessage("msg123", datetime.now(), platform="test_platform")
     msg.session_id = "session123"
     msg.platform = "test_platform"
@@ -303,7 +314,7 @@ async def test_reply_component_with_db_fail(monkeypatch):
         def exec(self, s):
             raise Exception("数据库查询失败")
 
-    module_msg.get_db_session = lambda: DummyDBSessionWithError()
+    module_msg.get_db_session = lambda *args, **kwargs: DummyDBSessionWithError()
     msg = SessionMessage("msg123", datetime.now(), platform="test_platform")
     msg.session_id = "session123"
     msg.platform = "test_platform"

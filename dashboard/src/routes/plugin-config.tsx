@@ -1,6 +1,6 @@
 import { DataPanel, PageFrame } from '@/components/ui/surface'
 import { SegmentedMeter } from '@/components/ui/segmented-meter'
-import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { DraftNumberInput } from '@/components/ui/draft-number-input'
 import { Input } from '@/components/ui/input'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Slider } from '@/components/ui/slider'
@@ -46,11 +46,12 @@ import {
   RefreshCw,
   ChevronRight,
   ChevronDown,
+  ChevronsUpDown,
+  Maximize2,
   Save,
   RotateCcw,
   Loader2,
   MoreHorizontal,
-  FileArchive,
   Search,
   ArrowLeft,
   Info,
@@ -59,23 +60,15 @@ import {
   RotateCw,
   Code2,
   Layout,
-  BookOpen,
-  FileText,
-  GripHorizontal,
-  Star,
   Trash2,
   Wrench,
   Terminal,
-  X,
 } from 'lucide-react'
 import { RestartProvider, useRestart } from '@/lib/restart-context'
 import { cn } from '@/lib/utils'
 import { RestartOverlay } from '@/components/restart-overlay'
-import { MOBILE_GLASS_CLASS } from '@/components/layout/mobile-glass'
-import { MobileHeaderActions } from '@/components/layout/MobileHeaderActions'
-import { fetchPluginList, fetchPluginDocument, getPluginRuntimeComponents } from '@/lib/plugin-api'
+import { getPluginRuntimeComponents } from '@/lib/plugin-api'
 import { MarkdownRenderer } from '@/components/markdown-renderer'
-import { PluginStats } from '@/components/plugin-stats'
 import { PluginWebUIManagerPanel } from '@/components/plugin-webui-manager'
 import type {
   InstalledPlugin,
@@ -87,26 +80,39 @@ import type {
   PluginRuntimeComponentType,
 } from '@/lib/plugin-api'
 import { PluginIcon } from './plugins/PluginIcon'
-import { ZipInstallDialog } from './plugins/ZipInstallDialog'
 import { getPluginType, getPluginTypeLabel } from './plugins/types'
 import { ConfigWidgetsPanel } from './plugin-config/ConfigWidgetsPanel'
 import { AdapterHostPolicyPanel } from './plugin-config/AdapterHostPolicyPanel'
 import { AdapterManagementView } from './plugin-config/AdapterManagementView'
 import { AdapterPolicyDefaultsCard } from './plugin-config/AdapterPolicyDefaultsCard'
 import { getPluginLoadFailureInfo } from './plugin-config/load-failure'
-import { getNestedRecord, getPluginMarketplaceRoutePath, isAdapterManagementPath } from './plugin-config/utils'
+import { getNestedRecord, isAdapterManagementPath } from './plugin-config/utils'
 import { usePluginList } from './plugin-config/hooks/usePluginList'
 import { usePluginLifecycle } from './plugin-config/hooks/usePluginLifecycle'
 import { usePluginConfigEditor } from './plugin-config/hooks/usePluginConfigEditor'
-import { usePluginReviewPrompts } from './plugin-config/hooks/usePluginReviewPrompts'
-import { MCPExtensionList, MCPSettingsPage } from './mcp-settings'
 
 // 字段渲染组件
 interface FieldRendererProps {
   field: ConfigFieldSchema
   value: unknown
+  isDirty?: boolean
   onChange: (value: unknown) => void
   sectionName: string
+}
+
+function isFieldValueDirty(
+  currentValue: unknown,
+  originalValue: unknown,
+  fallbackDefault: unknown
+): boolean {
+  const a = currentValue === undefined ? fallbackDefault : currentValue
+  const b = originalValue === undefined ? fallbackDefault : originalValue
+  if (Object.is(a, b)) return false
+  try {
+    return JSON.stringify(a) !== JSON.stringify(b)
+  } catch {
+    return a !== b
+  }
 }
 
 function getLocaleCandidates(language: string): string[] {
@@ -178,8 +184,25 @@ function localizeItemFields(
   )
 }
 
-function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
+function FieldLabel({ label, isDirty }: { label: string; isDirty?: boolean }) {
+  return (
+    <Label className="inline-flex items-center gap-1.5">
+      {isDirty && (
+        <span
+          aria-label="已修改"
+          title="已修改（未保存）"
+          className="size-1.5 shrink-0 rounded-full bg-amber-500"
+        />
+      )}
+      <span>{label}</span>
+    </Label>
+  )
+}
+
+function FieldRenderer({ field, value, isDirty = false, onChange }: FieldRendererProps) {
   const [showPassword, setShowPassword] = useState(false)
+  const [tallTextarea, setTallTextarea] = useState(false)
+  const [expandedTextareaOpen, setExpandedTextareaOpen] = useState(false)
   const { i18n } = useTranslation()
   const language = i18n.resolvedLanguage || i18n.language || 'zh'
   const label = resolveLocalizedText(field.label, language, field.name, field.i18n, 'label')
@@ -192,14 +215,15 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
     'placeholder'
   )
   const localizedItemFields = localizeItemFields(field.item_fields, language)
+  const dirtyFrameClass = isDirty ? 'border-l-2 border-amber-500 pl-3 -ml-3' : ''
 
   // 根据 ui_type 渲染不同的控件
   switch (field.ui_type) {
     case 'switch':
       return (
-        <div className="flex items-center justify-between">
-          <div className="space-y-0.5">
-            <Label>{label}</Label>
+        <div className={cn('flex items-center justify-between gap-3', dirtyFrameClass)}>
+          <div className="min-w-0 space-y-0.5">
+            <FieldLabel label={label} isDirty={isDirty} />
             {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
           </div>
           <Switch
@@ -212,8 +236,8 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
 
     case 'number':
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <FieldLabel label={label} isDirty={isDirty} />
           <DraftNumberInput
             value={value}
             defaultValue={field.default}
@@ -230,10 +254,10 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
 
     case 'slider':
       return (
-        <div className="space-y-2">
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
           <div className="flex items-center justify-between">
-            <Label>{label}</Label>
-            <span className="text-muted-foreground text-sm">
+            <FieldLabel label={label} isDirty={isDirty} />
+            <span className="text-muted-foreground text-sm tabular-nums">
               {(value as number) ?? field.default}
             </span>
           </div>
@@ -258,8 +282,8 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
             : []
 
         return (
-          <div className="space-y-2">
-            <Label>{label}</Label>
+          <div className={cn('space-y-1.5', dirtyFrameClass)}>
+            <FieldLabel label={label} isDirty={isDirty} />
             <MultiSelect
               options={(field.choices ?? []).map((choice) => ({
                 label: String(choice),
@@ -278,8 +302,8 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
       }
 
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <FieldLabel label={label} isDirty={isDirty} />
           <Select
             value={String(value ?? field.default)}
             onValueChange={onChange}
@@ -300,25 +324,88 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
         </div>
       )
 
-    case 'textarea':
+    case 'textarea': {
+      const textValue = String((value as string | undefined) ?? (field.default as string | undefined) ?? '')
+      const lineCount = textValue ? textValue.split('\n').length : 0
+      const baseRows = Math.max(field.rows ?? 4, 4)
+
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel label={label} isDirty={isDirty} />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {textValue.length} 字 · {lineCount} 行
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                title={tallTextarea ? '恢复默认高度' : '加高编辑框'}
+                aria-label={tallTextarea ? `恢复 ${label} 高度` : `加高 ${label}`}
+                onClick={() => setTallTextarea((prev) => !prev)}
+              >
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                title="大屏编辑"
+                aria-label={`大屏编辑 ${label}`}
+                onClick={() => setExpandedTextareaOpen(true)}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
           <Textarea
-            value={(value as string) ?? field.default}
+            value={textValue}
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
-            rows={field.rows ?? 3}
+            rows={tallTextarea ? Math.max(baseRows * 3, 14) : baseRows}
             disabled={field.disabled}
+            className="resize-y leading-relaxed"
           />
           {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+          <Dialog open={expandedTextareaOpen} onOpenChange={setExpandedTextareaOpen}>
+            <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-4xl">
+              <DialogHeader>
+                <div className="flex items-center justify-between gap-3 pr-8">
+                  <DialogTitle className="flex items-center gap-2">
+                    {isDirty && (
+                      <span className="size-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+                    )}
+                    <span>{label}</span>
+                  </DialogTitle>
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {textValue.length} 字 · {lineCount} 行
+                  </span>
+                </div>
+              </DialogHeader>
+              <Textarea
+                value={textValue}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder={placeholder}
+                disabled={field.disabled}
+                className="min-h-[60vh] flex-1 resize-none font-mono text-sm leading-relaxed"
+                autoFocus
+              />
+              <DialogFooter>
+                <Button type="button" onClick={() => setExpandedTextareaOpen(false)}>
+                  完成
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </div>
       )
+    }
 
     case 'password':
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <FieldLabel label={label} isDirty={isDirty} />
           <div className="relative">
             <Input
               type={showPassword ? 'text' : 'password'}
@@ -344,8 +431,8 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
 
     case 'list':
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <FieldLabel label={label} isDirty={isDirty} />
           <ListFieldEditor
             value={Array.isArray(value) ? value : Array.isArray(field.default) ? field.default : []}
             onChange={(newValue) => onChange(newValue)}
@@ -363,8 +450,8 @@ function FieldRenderer({ field, value, onChange }: FieldRendererProps) {
     case 'text':
     default:
       return (
-        <div className="space-y-2">
-          <Label>{label}</Label>
+        <div className={cn('space-y-1.5', dirtyFrameClass)}>
+          <FieldLabel label={label} isDirty={isDirty} />
           <Input
             type="text"
             value={(value as string) ?? field.default ?? ''}
@@ -384,6 +471,7 @@ interface SectionRendererProps {
   sectionName: string
   section: ConfigSectionSchema
   config: Record<string, unknown>
+  originalConfig: Record<string, unknown>
   onChange: (sectionName: string, fieldName: string, value: unknown) => void
   initiallyExpanded?: boolean
 }
@@ -396,7 +484,14 @@ function getFieldGridClassName(field: ConfigFieldSchema): string {
   return 'min-w-0'
 }
 
-function SectionRenderer({ sectionName, section, config, onChange, initiallyExpanded = false }: SectionRendererProps) {
+function SectionRenderer({
+  sectionName,
+  section,
+  config,
+  originalConfig,
+  onChange,
+  initiallyExpanded = false,
+}: SectionRendererProps) {
   const resolvedSectionName = section.name || sectionName
   const [isOpen, setIsOpen] = useState(
     resolvedSectionName !== 'plugin' && (initiallyExpanded || !section.collapsed)
@@ -404,6 +499,7 @@ function SectionRenderer({ sectionName, section, config, onChange, initiallyExpa
   const { i18n } = useTranslation()
   const language = i18n.resolvedLanguage || i18n.language || 'zh'
   const sectionConfig = getNestedRecord(config, resolvedSectionName)
+  const originalSectionConfig = getNestedRecord(originalConfig, resolvedSectionName)
   const title = resolveLocalizedText(section.title, language, sectionName, section.i18n, 'title')
   const description = resolveLocalizedText(
     section.description,
@@ -418,36 +514,55 @@ function SectionRenderer({ sectionName, section, config, onChange, initiallyExpa
     .filter(([, field]) => !field.hidden)
     .sort(([, a], [, b]) => (a.order ?? 0) - (b.order ?? 0))
 
+  const dirtyCount = sortedFields.filter(([fieldName, field]) =>
+    isFieldValueDirty(sectionConfig?.[fieldName], originalSectionConfig?.[fieldName], field.default)
+  ).length
+
   return (
     <Collapsible open={isOpen} onOpenChange={setIsOpen}>
       <Card>
         <CollapsibleTrigger asChild>
           <CardHeader className="hover:bg-muted/50 cursor-pointer space-y-0 gap-0.5 px-4! py-1.5! transition-colors sm:px-4! sm:py-1.5!">
-            <div className="flex items-center">
-              <div className="flex min-w-0 items-center gap-2">
-                {isOpen ? (
-                  <ChevronDown className="text-muted-foreground h-4 w-4" />
-                ) : (
-                  <ChevronRight className="text-muted-foreground h-4 w-4" />
-                )}
-                <CardTitle className="min-w-0 truncate text-base">{title}</CardTitle>
-              </div>
+            <div className="flex min-w-0 items-center gap-2 pr-14">
+              {isOpen ? (
+                <ChevronDown className="text-muted-foreground h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronRight className="text-muted-foreground h-4 w-4 shrink-0" />
+              )}
+              <CardTitle className="min-w-0 truncate text-base">{title}</CardTitle>
+              {dirtyCount > 0 && (
+                <Badge
+                  variant="outline"
+                  className="shrink-0 gap-1 border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[11px] font-normal text-amber-700 tabular-nums dark:text-amber-300"
+                >
+                  <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                  {dirtyCount} 项未保存
+                </Badge>
+              )}
             </div>
             {description && <CardDescription className="ml-6 text-xs leading-tight">{description}</CardDescription>}
           </CardHeader>
         </CollapsibleTrigger>
         <CollapsibleContent>
           <CardContent className="grid grid-cols-1 gap-4 pt-0 lg:grid-cols-2">
-            {sortedFields.map(([fieldName, field]) => (
-              <div key={fieldName} className={getFieldGridClassName(field)}>
-                <FieldRenderer
-                  field={field}
-                  value={sectionConfig?.[fieldName]}
-                  onChange={(value) => onChange(resolvedSectionName, fieldName, value)}
-                  sectionName={resolvedSectionName}
-                />
-              </div>
-            ))}
+            {sortedFields.map(([fieldName, field]) => {
+              const dirty = isFieldValueDirty(
+                sectionConfig?.[fieldName],
+                originalSectionConfig?.[fieldName],
+                field.default
+              )
+              return (
+                <div key={fieldName} className={getFieldGridClassName(field)}>
+                  <FieldRenderer
+                    field={field}
+                    value={sectionConfig?.[fieldName]}
+                    isDirty={dirty}
+                    onChange={(value) => onChange(resolvedSectionName, fieldName, value)}
+                    sectionName={resolvedSectionName}
+                  />
+                </div>
+              )
+            })}
           </CardContent>
         </CollapsibleContent>
       </Card>
@@ -553,10 +668,7 @@ function PluginRuntimeComponentsPanel({ pluginId }: { pluginId: string }) {
     <Card>
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle>注册组件</CardTitle>
-            <CardDescription>当前插件运行时已注册的 Tool、旧版 Action 和 Command。</CardDescription>
-          </div>
+          <CardTitle>注册组件</CardTitle>
           <Badge variant="secondary">{componentCount} 个组件</Badge>
         </div>
       </CardHeader>
@@ -661,7 +773,6 @@ function PluginRuntimeComponentsPanel({ pluginId }: { pluginId: string }) {
 }
 
 function PluginDetailsPanel({
-  plugin,
   description,
   detailItems,
   homepageUrl,
@@ -669,492 +780,79 @@ function PluginDetailsPanel({
   documentationUrl,
   issuesUrl,
   changelog,
-}: PluginDetailsPanelProps) {
-  const [readme, setReadme] = useState('')
-  const [readmeLoading, setReadmeLoading] = useState(true)
-  const [readmeError, setReadmeError] = useState('')
-  const [loadedPluginId, setLoadedPluginId] = useState(plugin.id)
-  if (loadedPluginId !== plugin.id) {
-    setLoadedPluginId(plugin.id)
-    setReadme('')
-    setReadmeLoading(true)
-    setReadmeError('')
-  }
-
-  useEffect(() => {
-    let cancelled = false
-
-    fetchPluginDocument(plugin.id, 'readme', { preferLocal: true })
-      .then((content) => {
-        if (!cancelled) {
-          setReadme(content)
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setReadmeError(error instanceof Error ? error.message : 'README 加载失败')
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setReadmeLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [plugin.id])
-
-  const statsPluginId = plugin.manifest.id || plugin.id
-  const [marketMatch, setMarketMatch] = useState<{ pluginId: string; exists: boolean } | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    // 使用完整市场列表，避免将暂不兼容的已上架插件误判成本地插件。
-    fetchPluginList()
-      .then((plugins) => {
-        if (!cancelled) {
-          setMarketMatch({
-            pluginId: statsPluginId,
-            exists: plugins.some((item) => item.id === statsPluginId || item.manifest.id === statsPluginId),
-          })
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setMarketMatch(null)
-          console.warn('检查插件市场收录状态失败:', error)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [statsPluginId])
-
+}: Omit<PluginDetailsPanelProps, 'plugin'>) {
   return (
-    <div className="space-y-4">
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(360px,1fr)]">
-        <div className="min-w-0 space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>README</CardTitle>
-              <CardDescription>插件根目录中的说明文档。</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {readmeLoading ? (
-                <div className="text-muted-foreground flex items-center justify-center gap-2 py-8 text-sm">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  正在加载 README
-                </div>
-              ) : readmeError ? (
-                <Alert variant="destructive">
-                  <AlertCircle className="h-4 w-4" />
-                  <AlertDescription>{readmeError}</AlertDescription>
-                </Alert>
-              ) : readme ? (
-                <MarkdownRenderer content={readme} />
-              ) : (
-                <div className="text-muted-foreground rounded-md border border-dashed px-4 py-8 text-center text-sm">
-                  暂无 README
-                </div>
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(320px,1fr)_minmax(0,1.4fr)]">
+      <Card>
+        <CardHeader className="p-3 sm:p-4">
+          <CardTitle>插件详情</CardTitle>
+          <CardDescription>{description || '暂无描述'}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 p-3 pt-0 sm:p-4 sm:pt-0">
+          <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2 xl:grid-cols-1">
+            {detailItems.map((item) => (
+              <div
+                key={item.label}
+                className={`flex min-w-0 gap-2 text-sm ${item.label === '安装路径' ? 'sm:col-span-2 xl:col-span-1' : ''}`}
+              >
+                <dt className="text-muted-foreground shrink-0">{item.label}</dt>
+                <dd className="min-w-0 break-words [overflow-wrap:anywhere]">{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+          {(homepageUrl || repositoryUrl || documentationUrl || issuesUrl) && (
+            <div className="flex flex-wrap gap-2">
+              {homepageUrl && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={homepageUrl} target="_blank" rel="noreferrer">
+                    主页
+                  </a>
+                </Button>
               )}
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="min-w-0 space-y-4">
-          <Card>
-            <CardHeader className="p-3 sm:p-3">
-              <CardTitle>插件详情</CardTitle>
-              <CardDescription>{description || '暂无描述'}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3 p-3 pt-0 sm:p-3 sm:pt-0">
-              <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2 xl:grid-cols-1">
-                {detailItems.map((item) => (
-                  <div key={item.label} className={`flex min-w-0 gap-2 text-sm ${item.label === '安装路径' ? 'sm:col-span-2 xl:col-span-1' : ''}`}>
-                    <dt className="text-muted-foreground shrink-0">{item.label}</dt>
-                    <dd className="min-w-0 break-words [overflow-wrap:anywhere]">{item.value}</dd>
-                  </div>
-                ))}
-              </dl>
-              {(homepageUrl || repositoryUrl || documentationUrl || issuesUrl) && (
-                <div className="flex flex-wrap gap-2">
-                  {homepageUrl && (
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={homepageUrl} target="_blank" rel="noreferrer">
-                        主页
-                      </a>
-                    </Button>
-                  )}
-                  {repositoryUrl && (
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={repositoryUrl} target="_blank" rel="noreferrer">
-                        仓库
-                      </a>
-                    </Button>
-                  )}
-                  {documentationUrl && (
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={documentationUrl} target="_blank" rel="noreferrer">
-                        文档
-                      </a>
-                    </Button>
-                  )}
-                  {issuesUrl && (
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={issuesUrl} target="_blank" rel="noreferrer">
-                        问题反馈
-                      </a>
-                    </Button>
-                  )}
-                </div>
+              {repositoryUrl && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={repositoryUrl} target="_blank" rel="noreferrer">
+                    仓库
+                  </a>
+                </Button>
               )}
-            </CardContent>
-          </Card>
-
-          {marketMatch?.pluginId === statsPluginId && marketMatch.exists && (
-            <Card>
-              <CardHeader className="p-3 sm:p-3">
-                <CardTitle>市场反馈</CardTitle>
-                <CardDescription>点赞、评分和评论会提交到插件市场统计服务。</CardDescription>
-              </CardHeader>
-              <CardContent className="p-3 pt-0 sm:p-3 sm:pt-0">
-                <PluginStats pluginId={statsPluginId} />
-              </CardContent>
-            </Card>
+              {documentationUrl && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={documentationUrl} target="_blank" rel="noreferrer">
+                    文档
+                  </a>
+                </Button>
+              )}
+              {issuesUrl && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={issuesUrl} target="_blank" rel="noreferrer">
+                    问题反馈
+                  </a>
+                </Button>
+              )}
+            </div>
           )}
+        </CardContent>
+      </Card>
 
-          <Card>
-            <CardHeader className="p-3 sm:p-3">
-              <CardTitle>更新日志</CardTitle>
-              <CardDescription>插件作者提供的版本变更记录。</CardDescription>
-            </CardHeader>
-            <CardContent className="p-3 pt-0 sm:p-3 sm:pt-0">
-              {changelog ? (
-                <ScrollArea className="h-[min(48vh,540px)] pr-4">
-                  <MarkdownRenderer content={changelog} />
-                </ScrollArea>
-              ) : (
-                <div className="text-muted-foreground rounded-md border border-dashed px-4 py-8 text-center text-sm">
-                  暂无更新日志
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-
+      <Card>
+        <CardHeader className="p-3 sm:p-4">
+          <CardTitle>更新日志</CardTitle>
+        </CardHeader>
+        <CardContent className="p-3 pt-0 sm:p-4 sm:pt-0">
+          {changelog ? (
+            <ScrollArea className="h-[min(56vh,540px)] pr-4">
+              <MarkdownRenderer content={changelog} />
+            </ScrollArea>
+          ) : (
+            <div className="text-muted-foreground rounded-md border border-dashed px-4 py-8 text-center text-sm">
+              暂无更新日志
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   )
-}
-
-type PluginDocumentMode = 'readme' | 'changelog'
-
-interface PluginDocumentPanelPosition {
-  left: number
-  top: number
-}
-
-const DOCUMENT_PANEL_WIDTH = 560
-const DOCUMENT_PANEL_HEIGHT = 620
-const DOCUMENT_PANEL_MARGIN = 16
-
-function clampPanelValue(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max)
-}
-
-function getInitialDocumentPanelPosition(): PluginDocumentPanelPosition {
-  if (typeof window === 'undefined') {
-    return { left: 320, top: 120 }
-  }
-
-  return {
-    left: Math.max(DOCUMENT_PANEL_MARGIN, window.innerWidth - DOCUMENT_PANEL_WIDTH - 32),
-    top: 112,
-  }
-}
-
-interface PluginDocumentFloatingPanelProps {
-  plugin: InstalledPlugin
-  onClose: () => void
-}
-
-function PluginDocumentFloatingPanel({ plugin, onClose }: PluginDocumentFloatingPanelProps) {
-  const [mode, setMode] = useState<PluginDocumentMode>('readme')
-  const [readme, setReadme] = useState('')
-  const [changelog, setChangelog] = useState(plugin.changelog ?? '')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [dragging, setDragging] = useState(false)
-  const [position, setPosition] = useState<PluginDocumentPanelPosition>(getInitialDocumentPanelPosition)
-  const panelRef = useRef<HTMLDivElement | null>(null)
-  const dragRef = useRef<{
-    pointerId?: number
-    offsetX: number
-    offsetY: number
-  } | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadDocument() {
-      setLoading(true)
-      setError('')
-      try {
-        if (mode === 'readme') {
-          const content = await fetchPluginDocument(plugin.id, 'readme', { preferLocal: true })
-          if (!cancelled) {
-            setReadme(content)
-          }
-          return
-        }
-
-        const localChangelog = plugin.changelog?.trim()
-          ? plugin.changelog
-          : await fetchPluginDocument(plugin.id, 'changelog', { preferLocal: true })
-        if (!cancelled) {
-          setChangelog(localChangelog ?? '')
-        }
-      } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : '文档加载失败')
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      }
-    }
-
-    void loadDocument()
-
-    return () => {
-      cancelled = true
-    }
-  }, [mode, plugin.changelog, plugin.id])
-
-  const movePanel = (clientX: number, clientY: number) => {
-    const dragState = dragRef.current
-    if (!dragState) {
-      return
-    }
-
-    const panelRect = panelRef.current?.getBoundingClientRect()
-    const panelWidth = panelRect?.width ?? DOCUMENT_PANEL_WIDTH
-    const panelHeight = panelRect?.height ?? DOCUMENT_PANEL_HEIGHT
-    const maxLeft = Math.max(
-      DOCUMENT_PANEL_MARGIN,
-      window.innerWidth - DOCUMENT_PANEL_MARGIN - panelWidth
-    )
-    const maxTop = Math.max(
-      DOCUMENT_PANEL_MARGIN,
-      window.innerHeight - DOCUMENT_PANEL_MARGIN - panelHeight
-    )
-    setPosition({
-      left: clampPanelValue(clientX - dragState.offsetX, DOCUMENT_PANEL_MARGIN, maxLeft),
-      top: clampPanelValue(clientY - dragState.offsetY, DOCUMENT_PANEL_MARGIN, maxTop),
-    })
-  }
-
-  const startDrag = (clientX: number, clientY: number, pointerId?: number) => {
-    const rect = panelRef.current?.getBoundingClientRect()
-    if (!rect) {
-      return
-    }
-
-    dragRef.current = {
-      pointerId,
-      offsetX: clientX - rect.left,
-      offsetY: clientY - rect.top,
-    }
-    setDragging(true)
-  }
-
-  useEffect(() => {
-    if (!dragging) {
-      return
-    }
-
-    const handleMouseMove = (event: MouseEvent) => {
-      if (dragRef.current?.pointerId !== undefined) {
-        return
-      }
-      movePanel(event.clientX, event.clientY)
-    }
-    const handleMouseUp = () => {
-      if (dragRef.current?.pointerId !== undefined) {
-        return
-      }
-      dragRef.current = null
-      setDragging(false)
-    }
-
-    window.addEventListener('mousemove', handleMouseMove)
-    window.addEventListener('mouseup', handleMouseUp)
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
-    }
-  }, [dragging])
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || dragRef.current) {
-      return
-    }
-
-    startDrag(event.clientX, event.clientY, event.pointerId)
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const dragState = dragRef.current
-    if (!dragState || dragState.pointerId !== event.pointerId) {
-      return
-    }
-
-    movePanel(event.clientX, event.clientY)
-  }
-
-  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === event.pointerId) {
-      dragRef.current = null
-      setDragging(false)
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
-    }
-  }
-
-  const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || dragRef.current) {
-      return
-    }
-
-    startDrag(event.clientX, event.clientY)
-  }
-
-  const handleDragHandleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const direction = {
-      ArrowDown: { left: 0, top: 1 },
-      ArrowLeft: { left: -1, top: 0 },
-      ArrowRight: { left: 1, top: 0 },
-      ArrowUp: { left: 0, top: -1 },
-    }[event.key]
-    if (!direction) {
-      return
-    }
-
-    event.preventDefault()
-    const panelRect = panelRef.current?.getBoundingClientRect()
-    const panelWidth = panelRect?.width ?? DOCUMENT_PANEL_WIDTH
-    const panelHeight = panelRect?.height ?? DOCUMENT_PANEL_HEIGHT
-    const maxLeft = Math.max(
-      DOCUMENT_PANEL_MARGIN,
-      window.innerWidth - DOCUMENT_PANEL_MARGIN - panelWidth
-    )
-    const maxTop = Math.max(
-      DOCUMENT_PANEL_MARGIN,
-      window.innerHeight - DOCUMENT_PANEL_MARGIN - panelHeight
-    )
-    const step = event.shiftKey ? 24 : 8
-    setPosition((current) => ({
-      left: clampPanelValue(current.left + direction.left * step, DOCUMENT_PANEL_MARGIN, maxLeft),
-      top: clampPanelValue(current.top + direction.top * step, DOCUMENT_PANEL_MARGIN, maxTop),
-    }))
-  }
-
-  const content = mode === 'readme' ? readme : changelog
-  const panelStyle = {
-    left: position.left,
-    top: position.top,
-  } satisfies CSSProperties
-
-  const panel = (
-    <div
-      ref={panelRef}
-      data-dashboard-floating-content="true"
-      className="fixed z-50 w-[min(calc(100vw-2rem),35rem)] overflow-hidden rounded-md border bg-background shadow-2xl"
-      style={panelStyle}
-    >
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label="移动插件文档窗口"
-        className={`flex touch-none select-none items-center gap-2 border-b bg-muted/70 px-3 py-2 ${
-          dragging ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
-        onKeyDown={handleDragHandleKeyDown}
-        onPointerCancel={endDrag}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={endDrag}
-        onMouseDown={handleMouseDown}
-      >
-        <GripHorizontal className="text-muted-foreground h-4 w-4 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold">插件文档</div>
-          <div className="text-muted-foreground truncate text-xs">{plugin.manifest.name}</div>
-        </div>
-        <div
-          className="flex shrink-0 items-center gap-1"
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <Button
-            type="button"
-            variant={mode === 'readme' ? 'default' : 'outline'}
-            size="sm"
-            className="h-8"
-            onClick={() => setMode('readme')}
-          >
-            <BookOpen className="mr-1.5 h-3.5 w-3.5" />
-            README
-          </Button>
-          <Button
-            type="button"
-            variant={mode === 'changelog' ? 'default' : 'outline'}
-            size="sm"
-            className="h-8"
-            onClick={() => setMode('changelog')}
-          >
-            <FileText className="mr-1.5 h-3.5 w-3.5" />
-            更新日志
-          </Button>
-          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={onClose}>
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-      </div>
-
-      <div className="p-3">
-        {loading ? (
-          <div className="text-muted-foreground flex h-64 items-center justify-center gap-2 text-sm">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            正在加载文档
-          </div>
-        ) : error ? (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : content ? (
-          <ScrollArea className="h-[min(62vh,31rem)] pr-4">
-            <MarkdownRenderer content={content} />
-          </ScrollArea>
-        ) : (
-          <div className="text-muted-foreground flex h-64 items-center justify-center rounded-md border border-dashed text-sm">
-            {mode === 'readme' ? '暂无 README' : '暂无更新日志'}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-
-  if (typeof document === 'undefined') {
-    return panel
-  }
-
-  return createPortal(panel, document.body)
 }
 
 // 插件配置编辑器
@@ -1168,7 +866,6 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
   const { i18n } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 639px)')
   const language = i18n.resolvedLanguage || i18n.language || 'zh'
-  const [documentPanelOpen, setDocumentPanelOpen] = useState(false)
   const [configTabToolbar, setConfigTabToolbar] = useState<HTMLDivElement | null>(null)
 
   const {
@@ -1181,6 +878,7 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
     schema,
     configError,
     config,
+    originalConfig,
     sourceCode,
     handleSourceCodeChange,
     handleFieldChange,
@@ -1200,6 +898,22 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
     leaveWithoutSaving,
     saveAndLeave,
   } = usePluginConfigEditor({ plugin, onBack, initialTab })
+
+  const handleSaveRef = useRef(handleSave)
+  handleSaveRef.current = handleSave
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (hasChanges && !saving) {
+          void handleSaveRef.current()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hasChanges, saving])
 
   if (loading) {
     return (
@@ -1314,6 +1028,15 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
             <span className="text-muted-foreground shrink-0 text-sm">
               v{schema?.plugin_info.version || plugin.manifest.version}
             </span>
+            {hasChanges && (
+              <Badge
+                variant="outline"
+                className="shrink-0 gap-1 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              >
+                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                未保存
+              </Badge>
+            )}
           </div>
         </div>
         <div className="grid min-w-0 auto-cols-fr grid-flow-col items-center gap-1 whitespace-nowrap max-lg:[&>*]:min-w-0 max-lg:[&>button]:!px-1 max-lg:[&>button]:!text-xs max-lg:[&>button>svg]:hidden lg:flex lg:shrink-0 lg:gap-3">
@@ -1325,18 +1048,6 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
           >
             {pluginPageTab === 'settings' ? '查看详情' : '查看设置'}
           </Button>
-          {pluginPageTab !== 'details' && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8"
-              onClick={() => setDocumentPanelOpen(true)}
-            >
-              <BookOpen className="mr-2 h-4 w-4" />
-              <span className="lg:hidden">文档</span>
-              <span className="hidden lg:inline">打开文档</span>
-            </Button>
-          )}
           {pluginPageTab === 'settings' && (
             <Button
               variant="outline"
@@ -1370,7 +1081,13 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
             />
             <span className="text-xs">启用</span>
           </div>
-          <Button size="sm" className="h-8" onClick={handleSave} disabled={!hasChanges || saving}>
+          <Button
+            size="sm"
+            className="h-8"
+            onClick={handleSave}
+            disabled={!hasChanges || saving}
+            title="保存 (Ctrl+S)"
+          >
             {saving ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             ) : (
@@ -1380,18 +1097,6 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
           </Button>
         </div>
       </div>
-
-      {/* 未保存提示 */}
-      {hasChanges && (
-        <Card className="border-orange-200 bg-orange-50 dark:border-orange-900 dark:bg-orange-950/20">
-          <CardContent className="py-3!">
-            <div className="flex items-center gap-2">
-              <Info className="h-4 w-4 text-orange-600" />
-              <p className="text-sm text-orange-800 dark:text-orange-200">有未保存的更改</p>
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       <Tabs
         value={pluginPageTab}
@@ -1429,24 +1134,20 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
               {/* 源代码模式 */}
               {editMode === 'source' && (
                 <div className="space-y-4">
-                  <Alert>
-                    <AlertCircle className="h-4 w-4" />
-                    <AlertDescription>
-                      <strong>文件模式：</strong>直接编辑原始配置文件。此功能仅适用于熟悉
-                      TOML语法的用户。只有格式完全正确才能保存。
-                      {hasTomlError && (
-                        <span className="text-destructive ml-2 font-semibold">
-                          ⚠️ 上次保存失败，请检查 TOML 格式
-                        </span>
-                      )}
-                    </AlertDescription>
-                  </Alert>
+                  {hasTomlError && (
+                    <Alert variant="destructive">
+                      <AlertCircle className="h-4 w-4" />
+                      <AlertDescription>
+                        上次保存失败，请检查 TOML 语法后重试。
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
                   <CodeEditor
                     value={sourceCode}
                     onChange={handleSourceCodeChange}
                     language="toml"
-                    height="calc(100vh - 350px)"
+                    height="calc(100vh - 300px)"
                     minHeight="500px"
                     placeholder="TOML 配置内容"
                   />
@@ -1475,6 +1176,7 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
                                 sectionName={sectionName}
                                 section={section}
                                 config={config}
+                                originalConfig={originalConfig}
                                 onChange={handleFieldChange}
                                 initiallyExpanded={isMobile && schemaTabs.length === 0}
                               />
@@ -1492,6 +1194,7 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
                           sectionName={sectionName}
                           section={section}
                           config={config}
+                          originalConfig={originalConfig}
                           onChange={handleFieldChange}
                         />
                       ))}
@@ -1518,7 +1221,6 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
         </TabsContent>
         <TabsContent value="details" className="mt-4">
           <PluginDetailsPanel
-            plugin={plugin}
             description={plugin.manifest.description || ''}
             detailItems={pluginDetailItems}
             homepageUrl={pluginHomepageUrl}
@@ -1529,13 +1231,6 @@ function PluginConfigEditor({ plugin, onBack, initialTab }: PluginConfigEditorPr
           />
         </TabsContent>
       </Tabs>
-
-      {documentPanelOpen && (
-        <PluginDocumentFloatingPanel
-          plugin={plugin}
-          onClose={() => setDocumentPanelOpen(false)}
-        />
-      )}
 
       <Dialog
         open={internalLeavePromptOpen || navigationBlocker.status === 'blocked'}
@@ -1606,8 +1301,6 @@ function PluginConfigPageContent() {
   const { themeConfig } = useTheme()
   const { triggerRestart, isRestarting } = useRestart()
   const adapterManagement = isAdapterManagementPath()
-  const [editingMCP, setEditingMCP] = useState(false)
-  const [zipInstallOpen, setZipInstallOpen] = useState(false)
 
   const {
     plugins,
@@ -1626,7 +1319,6 @@ function PluginConfigPageContent() {
     setActingPluginId,
     performTogglePlugin,
     checkingUpdates,
-    marketPluginsById,
     getPluginUpdateState,
     getPluginRepositoryUrl,
     isPluginDisabled,
@@ -1647,13 +1339,6 @@ function PluginConfigPageContent() {
     modernLoadSummaryLabel,
     futureRetroPluginSummaryLabel,
   } = usePluginList()
-
-  const { reviewPrompts, markReviewed } = usePluginReviewPrompts(plugins, marketPluginsById)
-  const [reviewingPlugin, setReviewingPlugin] = useState<{
-    id: string
-    name: string
-    storageKey: string
-  } | null>(null)
 
   const {
     deleteDialogOpen,
@@ -1681,16 +1366,8 @@ function PluginConfigPageContent() {
   const [loadFailureDetailPlugin, setLoadFailureDetailPlugin] = useState<InstalledPlugin | null>(null)
   const extensionGroups = [
     ...visiblePluginGroups.filter((group) => group.key !== 'disabled'),
-    ...(!adapterManagement && !showUpdateOnly
-      ? [{ key: 'mcp', label: 'MCP 服务', dotClassName: '', plugins: [] }]
-      : []),
     ...visiblePluginGroups.filter((group) => group.key === 'disabled'),
   ]
-
-  // 按扩展类型进入各自的配置编辑器。
-  if (editingMCP && !adapterManagement) {
-    return <MCPSettingsPage onBack={() => setEditingMCP(false)} />
-  }
 
   if (selectedPlugin) {
     return (
@@ -1715,18 +1392,6 @@ function PluginConfigPageContent() {
 
   return (
     <>
-      {/* 手机页头右上角：去插件市场 */}
-      {!adapterManagement && (
-        <MobileHeaderActions>
-          <a
-            href={getPluginMarketplaceRoutePath()}
-            data-mobile-header-text-button="true"
-            className={cn('flex h-11 items-center rounded-full px-4 text-[15px]', MOBILE_GLASS_CLASS)}
-          >
-            插件市场
-          </a>
-        </MobileHeaderActions>
-      )}
       {/* 手机端让列表自然撑高，由工作区统一滚动，避免内部视口拦截手势。 */}
       <ScrollArea
         className="h-full max-lg:h-auto max-lg:overflow-visible max-lg:[&>[data-dashboard-scrollbar]]:hidden"
@@ -1739,7 +1404,7 @@ function PluginConfigPageContent() {
           <div className="relative min-w-0 flex-1 basis-0 sm:basis-72">
             <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
             <Input
-              placeholder="搜索插件或 MCP 服务..."
+              placeholder="搜索插件..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9"
@@ -1776,22 +1441,16 @@ function PluginConfigPageContent() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setZipInstallOpen(true)} disabled={isRestarting}>
-                <FileArchive className="mr-2 h-4 w-4" />从 ZIP 安装插件
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => triggerRestart()} disabled={isRestarting}>
                 <RotateCw className={`mr-2 h-4 w-4 ${isRestarting ? 'animate-spin' : ''}`} />重启麦麦
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <ZipInstallDialog open={zipInstallOpen} onOpenChange={setZipInstallOpen} onInstalled={loadPlugins} />
         </div>
         )}
 
         {adapterManagement ? (
           <AdapterManagementView
-            onInstalled={() => void loadPlugins()}
             groups={visiblePluginGroups}
             defaults={<AdapterPolicyDefaultsCard />}
             loading={loading}
@@ -1908,15 +1567,13 @@ function PluginConfigPageContent() {
                   ? '当前已安装插件没有发现新版本'
                   : searchQuery
                     ? '尝试其他搜索关键词'
-                    : '前往插件市场安装插件'}
+                    : '将本地插件放入 plugins 目录后刷新'}
               </p>
             </div>
           </div>
         ) : (
           <div className="space-y-4">
-            {extensionGroups.map((group) => group.key === 'mcp' ? (
-              <MCPExtensionList key="mcp" searchQuery={searchQuery} onEdit={() => setEditingMCP(true)} />
-            ) : (
+            {extensionGroups.map((group) => (
               <PageFrame key={group.key} asChild className="p-3">
               <section aria-labelledby={`plugin-list-group-${group.key}`}>
                 <div className="text-muted-foreground flex items-center gap-2 border-b px-2 pb-1.5 text-xs font-medium">
@@ -1929,7 +1586,6 @@ function PluginConfigPageContent() {
               const pluginActing = actingPluginId === plugin.id
               const pluginDisabled = plugin.enabled === false
               const updateState = getPluginUpdateState(plugin)
-              const reviewPrompt = reviewPrompts[plugin.id]
               const pluginLoadFailed = isPluginLoadFailed(plugin)
               const pluginVersionIncompatible = isPluginVersionIncompatible(plugin)
               const {
@@ -2027,21 +1683,6 @@ function PluginConfigPageContent() {
                                 立即更新
                               </Button>
                             )}
-                            {pluginVersionIncompatible && !pluginNeedsUpdate && !checkingUpdates && (
-                              <Button
-                                asChild
-                                variant="outline"
-                                size="sm"
-                                className="h-7 border-red-300 px-2 text-xs text-red-700 hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950"
-                              >
-                                <a
-                                  href={getPluginMarketplaceRoutePath()}
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  前往插件市场
-                                </a>
-                              </Button>
-                            )}
                             <Button
                               type="button"
                               variant="outline"
@@ -2060,28 +1701,6 @@ function PluginConfigPageContent() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-2 sm:flex-shrink-0 sm:border-t-0 sm:pt-0">
-                    {reviewPrompt && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="mr-auto gap-1.5 text-primary sm:mr-2"
-                        disabled={pluginActing}
-                        title={`评价 ${plugin.manifest.name}`}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setReviewingPlugin({
-                            id: reviewPrompt.marketPluginId,
-                            name: plugin.manifest.name,
-                            storageKey: reviewPrompt.storageKey,
-                          })
-                        }}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Star className="h-4 w-4" />
-                        {reviewPrompt.label}
-                      </Button>
-                    )}
                     <div
                       className="flex h-9 min-w-11 items-center justify-center"
                       title={pluginDisabled ? '启动插件' : '关闭插件'}
@@ -2147,16 +1766,6 @@ function PluginConfigPageContent() {
 
         <PluginWebUIManagerPanel />
         </>
-        )}
-
-        {reviewingPlugin && (
-          <PluginStats
-            pluginId={reviewingPlugin.id}
-            pluginName={reviewingPlugin.name}
-            ratingOnly
-            onRatingDialogClose={() => setReviewingPlugin((current) => current === reviewingPlugin ? null : current)}
-            onRated={() => markReviewed(reviewingPlugin.storageKey)}
-          />
         )}
 
         <Dialog
@@ -2346,8 +1955,8 @@ function PluginConfigPageContent() {
               <DialogTitle>确认删除插件</DialogTitle>
               <DialogDescription>
                 {deletingPlugin
-                  ? `即将删除 ${deletingPlugin.manifest.name}。删除后可从插件市场重新安装。`
-                  : '即将删除插件。删除后可从插件市场重新安装。'}
+                  ? `即将删除本地插件 ${deletingPlugin.manifest.name}，此操作不可撤销。`
+                  : '即将删除本地插件，此操作不可撤销。'}
               </DialogDescription>
             </DialogHeader>
 

@@ -22,8 +22,9 @@ import base64
 
 from PIL import Image, ImageOps
 
+from src.chat.message_receive.chat_manager import chat_manager
 from src.chat.message_receive.message import SessionMessage
-from src.chat.utils.utils import get_chat_type_and_target_info, is_bot_self
+from src.chat.utils.utils import is_bot_self
 from src.common.data_models.message_component_data_model import (
     EmojiComponent,
     ForwardNodeComponent,
@@ -60,17 +61,11 @@ from src.maisaka.visual.deferred_images import transform_context_image
 RETRO_GROUP_PROMPT = "retro_replyer"
 """群聊复古模板名。"""
 
-RETRO_GROUP_LIGHT_PROMPT = "retro_replyer_light"
-"""群聊简短回复复古模板名，对应旧版 think_level=0 的轻量回复模板。"""
-
 RETRO_PRIVATE_PROMPT = "retro_private_replyer"
 """私聊复古模板名。"""
 
 RETRO_PRIVATE_SELF_PROMPT = "retro_private_replyer_self"
 """私聊补充自己发言的复古模板名。"""
-
-SHORT_REPLY_STYLE = "简短表达"
-"""reply 工具请求简短表达时的风格取值，用于挑选群聊轻量模板。"""
 
 RETRO_REPLY_TARGET_CONTENT_LIMIT = 300
 """复古模板里目标消息内容的截断长度，与旧版保持一致。"""
@@ -369,16 +364,8 @@ class RetroReplyPromptMixin:
         session_id = self._resolve_session_id(stream_id)
         if not session_id:
             return False
-        is_group_chat, _ = get_chat_type_and_target_info(session_id)
-        return is_group_chat is True
-
-    def _is_retro_short_reply(self, think_level: int, reply_tool_args: Optional[Dict[str, Any]]) -> bool:
-        """判断本次回复是否属于简短回复，对应旧版 think_level=0 的轻量模板。"""
-
-        if think_level == 0:
-            return True
-        requested_style = str((reply_tool_args or {}).get("reply_style") or "").strip()
-        return requested_style == SHORT_REPLY_STYLE
+        chat_stream = chat_manager.get_session_by_session_id(session_id)
+        return bool(chat_stream.is_group_session) if chat_stream is not None else False
 
     def _build_retro_template_context(
         self,
@@ -395,8 +382,7 @@ class RetroReplyPromptMixin:
         """按旧版的块顺序准备模板占位符内容。"""
 
         combined_reference = self._build_reply_reference_message(reply_reason, reply_reference)
-        # 旧版按概率用备选表达风格整体替换人设里的表达风格，而不是追加一条风格消息
-        reply_style = self._select_temporary_reply_style() or self._select_reply_style()
+        reply_style = self._select_reply_style()
         merged_extra = "\n\n".join(
             part.strip()
             for part in (reply_requirements, extra_info_block)

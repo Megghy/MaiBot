@@ -1,11 +1,11 @@
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
-  Info,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -13,22 +13,10 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
-  X,
 } from 'lucide-react'
 import { parse as parseToml } from 'smol-toml'
 
-import { DesktopPetSkinField } from '@/components/DesktopPetSkinField'
-import { AgentACPField, AgentConnectionSettings, AgentCustomArgs, AgentDesktopField } from '@/components/agent/AgentConnectionSettings'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { DashboardTabBar, DashboardTabTrigger } from '@/components/ui/dashboard-tabs'
@@ -40,7 +28,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ThinkingIllustration } from '@/components/ui/thinking-illustration'
@@ -66,30 +53,20 @@ import { cn } from '@/lib/utils'
 import type { ConfigSchema } from '@/types/config-schema'
 import {
   AliasNamesHook,
-  FocusGroupsHook,
   ChatPromptsHook,
-  ChatTalkValueRulesHook,
-  FocusWhitelistHook,
-  KeywordRulesHook,
   HiddenFieldHook,
-  MCPRootItemsHook,
-  MCPServersHook,
-  MultipleReplyStyleHook,
+  LongTextFieldHook,
   PrivateReplyPauseRulesHook,
   RegexRulesHook,
   useAutoSave,
 } from './bot/hooks'
 import { CommandPermissions } from './bot/CommandPermissions'
-import { PersonalityProfiles } from './bot/PersonalityProfiles'
 
 type ConfigSectionData = Record<string, unknown>
 type BotSettingsMode = 'detail' | 'commands' | 'source'
 // ==================== 常量定义 ====================
 /** Toast 显示前的延迟时间 (毫秒) */
 const TOAST_DISPLAY_DELAY = 500
-const FILE_MODE_NOTICE_DISMISSED_KEY = 'bot-config-file-mode-notice-dismissed'
-const EXPERIMENTAL_FEATURES_NOTICE_DISMISSED_KEY =
-  'bot-config-experimental-features-notice-dismissed'
 
 // ==================== Tab 分组类型与构建 ====================
 
@@ -123,9 +100,6 @@ function BotConfigPageContent() {
   const [sourceCode, setSourceCode] = useState<string>('')
   const [hasTomlError, setHasTomlError] = useState(false)
   const [tomlErrorMessage, setTomlErrorMessage] = useState<string>('')
-  const [showFileModeNotice, setShowFileModeNotice] = useState(
-    () => localStorage.getItem(FILE_MODE_NOTICE_DISMISSED_KEY) !== 'true'
-  )
   const { toast } = useToast()
   const { triggerRestart, isRestarting } = useRestart()
   const routeSearch = useRouterState({ select: (state) => state.location.searchStr })
@@ -333,30 +307,15 @@ function BotConfigPageContent() {
 
   useEffect(() => {
     const hookEntries = [
-      ['desktop_pet.skin_id', DesktopPetSkinField],
-      ['agent.connection', AgentConnectionSettings, 'wrapper'],
-      ['agent.desktop_manifest', AgentDesktopField, 'wrapper'],
-      ['agent.acp_args', AgentCustomArgs, 'wrapper'],
-      ['agent.acp_command', AgentACPField, 'wrapper'],
-      ['agent.acp_cwd', AgentACPField, 'wrapper'],
-      ['agent.acp_env', AgentACPField, 'wrapper'],
-      ['agent.acp_model', AgentACPField, 'wrapper'],
-      ['agent.acp_timeout', AgentACPField, 'wrapper'],
-
       ['bot.platform', HiddenFieldHook, 'hidden'],
       ['bot.alias_names', AliasNamesHook],
       ['bot.qq_account', HiddenFieldHook, 'hidden'],
       ['bot.platforms', HiddenFieldHook, 'hidden'],
-      ['personality.multiple_reply_style', MultipleReplyStyleHook],
+      ['personality.personality', LongTextFieldHook],
+      ['personality.reply_style', LongTextFieldHook],
       ['chat.reply_style.chat_prompts', ChatPromptsHook],
-      ['chat.reply_timing.talk_value_rules', ChatTalkValueRulesHook],
       ['chat.reply_timing.private_reply_pause_rules', PrivateReplyPauseRulesHook],
-      ['experimental.focus_chat_whitelist', FocusWhitelistHook],
-      ['experimental.focus_groups', FocusGroupsHook],
-      ['keyword_reaction.keyword_rules', KeywordRulesHook],
       ['keyword_reaction.regex_rules', RegexRulesHook],
-      ['mcp.client.roots.items', MCPRootItemsHook],
-      ['mcp.servers', MCPServersHook],
     ] as const
 
     for (const [fieldPath, hookComponent, hookType = 'replace'] of hookEntries) {
@@ -372,11 +331,6 @@ function BotConfigPageContent() {
 
   const { triggerAutoSave, cancelPendingAutoSave, resetAutoSaveState, runWithAutoSaveBarrier } =
     useAutoSave(initialLoadRef.current, setAutoSaving, setHasUnsavedChanges)
-
-  const dismissFileModeNotice = useCallback(() => {
-    localStorage.setItem(FILE_MODE_NOTICE_DISMISSED_KEY, 'true')
-    setShowFileModeNotice(false)
-  }, [])
 
   // 保存源代码
   const saveSourceCode = async () => {
@@ -549,27 +503,21 @@ function BotConfigPageContent() {
   // 保留给后续恢复重启入口或快捷操作复用；当前页面不渲染重启按钮。
   void handleSaveAndRestart
 
-  const savePersonality = async (value: ConfigSectionData) => {
-    const { group_chat_prompt, private_chat_prompts, ...personality } = value
-    const chat = {
-      ...sectionValues.chat,
-      reply_style: {
-        ...(sectionValues.chat?.reply_style as ConfigSectionData),
-        group_chat_prompt,
-        private_chat_prompts,
-      },
+  const saveCurrentRef = useRef<() => Promise<void>>(async () => {})
+  saveCurrentRef.current = editMode === 'source' ? saveSourceCode : saveConfig
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (hasUnsavedChanges && !saving && !autoSaving && !isRestarting) {
+          void saveCurrentRef.current()
+        }
+      }
     }
-    const configToSave = { ...buildFullConfig(), personality, chat }
-    setSectionValues((current) => ({ ...current, personality, chat }))
-    // 标记两部分的待保存修订，再通过现有写入屏障一次保存，避免分区自动保存竞争。
-    triggerAutoSave('personality', personality)
-    triggerAutoSave('chat', chat)
-    try {
-      await runWithAutoSaveBarrier(() => updateBotConfig(configToSave))
-    } catch (error) {
-      toast({ title: '保存人设失败', description: (error as Error).message, variant: 'destructive' })
-    }
-  }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [autoSaving, hasUnsavedChanges, isRestarting, saving])
 
   // 根据 schema 构建 tab 分组
   const tabGroups = useMemo(() => {
@@ -701,6 +649,26 @@ function BotConfigPageContent() {
           </div>
           {/* 模式页签与刷新、更多按钮保持同一行，桌面端靠右。 */}
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:justify-end lg:w-auto lg:shrink-0">
+            {(hasUnsavedChanges || saving || autoSaving) && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={saving || autoSaving || isRestarting}
+                onClick={() => void (editMode === 'source' ? saveSourceCode() : saveConfig())}
+                title="保存更改 (Ctrl+S)"
+                className="border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300 h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-1.5 rounded-full bg-amber-500',
+                    (saving || autoSaving) && 'animate-pulse'
+                  )}
+                />
+                {saving ? '保存中' : autoSaving ? '自动保存中' : '未保存 · 保存'}
+              </Button>
+            )}
             {editMode === 'detail' && activeConfigTab !== 'bot' && (
               <label htmlFor="advanced-settings" className="flex h-9 w-full shrink-0 cursor-pointer items-center gap-2 self-center px-2 text-sm font-semibold sm:w-auto">
                 <Switch id="advanced-settings" checked={advancedVisible} onCheckedChange={setAdvancedVisible} aria-label="高级设置" />
@@ -805,37 +773,14 @@ function BotConfigPageContent() {
         {/* 源代码模式 */}
         {editMode === 'source' && (
           <div className="space-y-4">
-            {(showFileModeNotice || (hasTomlError && tomlErrorMessage)) && (
-              <Alert className={showFileModeNotice ? 'pr-10' : undefined}>
-                <Info className="h-4 w-4" />
-                {showFileModeNotice && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="absolute top-2 right-2 h-6 w-6 px-0"
-                    aria-label="关闭文件模式提示"
-                    title="关闭文件模式提示"
-                    onClick={dismissFileModeNotice}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                )}
+            {hasTomlError && tomlErrorMessage && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
-                  {showFileModeNotice && (
-                    <>
-                      <strong>文件模式：</strong>直接编辑原始配置文件。此功能仅适用于熟悉 TOML
-                      语法的用户。只有格式完全正确才能保存。
-                    </>
-                  )}
-                  {hasTomlError && tomlErrorMessage && (
-                    <div className="text-destructive bg-destructive/10 mt-3 rounded-md p-3 font-semibold">
-                      <div className="mb-2 font-bold">⚠️ TOML 格式错误：</div>
-                      <pre className="font-mono text-sm break-words whitespace-pre-wrap">
-                        {tomlErrorMessage}
-                      </pre>
-                    </div>
-                  )}
+                  <div className="mb-1 font-semibold">TOML 格式错误</div>
+                  <pre className="font-mono text-xs break-words whitespace-pre-wrap">
+                    {tomlErrorMessage}
+                  </pre>
                 </AlertDescription>
               </Alert>
             )}
@@ -870,7 +815,6 @@ function BotConfigPageContent() {
             tabGroups={tabGroups}
             sectionValues={sectionValues}
             setSectionValue={setSectionValue}
-            onPersonalityChange={savePersonality}
             setHasUnsavedChanges={setHasUnsavedChanges}
             searchFieldPath={searchFieldPath}
           />
@@ -925,7 +869,6 @@ function updateNestedValue(
 }
 
 interface DynamicConfigTabsProps {
-  onPersonalityChange: (value: ConfigSectionData) => Promise<void>
   activeTab: string
   setActiveTab: (tab: string) => void
   advancedVisible: boolean
@@ -968,29 +911,15 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
     sectionValues,
     setHasUnsavedChanges,
     setSectionValue,
-    onPersonalityChange,
     tabGroups,
   } = props
-  const initialActiveTab = tabGroups[0]?.id ?? ''
   const [expandedSubtabGroups, setExpandedSubtabGroups] = useState<Record<string, boolean>>({})
   const [activeSubtabByGroup, setActiveSubtabByGroup] = useState<Record<string, string>>({})
-  const [alternateStylesOpen, setAlternateStylesOpen] = useState(false)
-  const [experimentalNoticeOpen, setExperimentalNoticeOpen] = useState(
-    () =>
-      initialActiveTab === 'experimental' &&
-      localStorage.getItem(EXPERIMENTAL_FEATURES_NOTICE_DISMISSED_KEY) !== 'true'
-  )
   const scrolledSearchFieldRef = useRef('')
 
   useEffect(() => {
     if (!tabGroups.some((tab) => tab.id === activeTab)) {
       setActiveTab(tabGroups[0]?.id ?? '')
-    }
-    if (
-      activeTab === 'experimental' &&
-      localStorage.getItem(EXPERIMENTAL_FEATURES_NOTICE_DISMISSED_KEY) !== 'true'
-    ) {
-      setExperimentalNoticeOpen(true)
     }
   }, [activeTab, tabGroups, setActiveTab])
 
@@ -1008,9 +937,6 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
     const frameId = window.requestAnimationFrame(() => {
       setActiveTab(targetTab.id)
       setAdvancedVisible(true)
-      if (searchFieldPath === 'personality.multiple_probability' || searchFieldPath === 'personality.multiple_reply_style') {
-        setAlternateStylesOpen(true)
-      }
 
       if (subcategoryName) {
         const isChatQuoteField = searchFieldPath === 'chat.reply_style.private_quote_frequency' ||
@@ -1050,15 +976,10 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
         window.cancelAnimationFrame(nestedFrameId)
       }
     }
-  }, [activeSubtabByGroup, activeTab, advancedVisible, alternateStylesOpen, searchFieldPath])
+  }, [activeSubtabByGroup, activeTab, advancedVisible, searchFieldPath])
 
   if (tabGroups.length === 0 || !configSchema?.nested) {
     return null
-  }
-
-  const dismissExperimentalNotice = () => {
-    localStorage.setItem(EXPERIMENTAL_FEATURES_NOTICE_DISMISSED_KEY, 'true')
-    setExperimentalNoticeOpen(false)
   }
 
   const updateSectionValueByPath = (sectionName: string, restPath: string[], value: unknown) => {
@@ -1107,16 +1028,6 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
   } : null
   const personalitySchema = configSchema.nested.personality
   const hasPersonalitySchema = Boolean(personalitySchema)
-  const alternateStyleFieldNames = ['multiple_probability', 'multiple_reply_style']
-  // 备用风格集中放在表达风格后的浮层中，不再依赖全局高级设置。
-  const alternateStyleSchema: ConfigSchema | null = personalitySchema ? {
-    ...personalitySchema,
-    fields: alternateStyleFieldNames.flatMap((name) => {
-      const field = personalitySchema.fields.find((item) => item.name === name)
-      return field ? [{ ...field, advanced: false }] : []
-    }),
-    nested: {},
-  } : null
   const identitySchema: ConfigSchema | null = botSchema ? {
     ...botSchema,
     fields: botSchema.fields
@@ -1144,18 +1055,9 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
       nested: {},
     }
   })()
-  const sectionLeadingContent = {
-    personality: (
-      <div className="space-y-3">
-        <PersonalityProfiles
-          values={{
-            ...sectionValues.personality,
-            group_chat_prompt: (sectionValues.chat?.reply_style as ConfigSectionData)?.group_chat_prompt,
-            private_chat_prompts: (sectionValues.chat?.reply_style as ConfigSectionData)?.private_chat_prompts,
-          }}
-          onChange={(value) => { void onPersonalityChange(value) }}
-        />
-        {identitySchema && (
+  const sectionLeadingContent = identitySchema
+    ? {
+        personality: (
           <DynamicConfigForm
             schema={identitySchema}
             values={sectionValues.bot ?? {}}
@@ -1164,38 +1066,13 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
             hooks={fieldHooks}
             advancedVisible={advancedVisible}
           />
-        )}
-      </div>
-    ),
-  }
+        ),
+      }
+    : {}
   const sectionTrailingContent: Record<string, ReactNode> = {}
-  const fieldTrailingContent = {
-    'personality.reply_style': (
-      <div className="space-y-3">
-        {alternateStyleSchema && alternateStyleSchema.fields.length > 0 && (
-          <Popover open={alternateStylesOpen} onOpenChange={setAlternateStylesOpen}>
-            <PopoverTrigger asChild>
-              <Button type="button" variant="outline" size="sm">
-                备用表达风格
-                <ChevronDown className={cn('ml-2 h-4 w-4 transition-transform', alternateStylesOpen && 'rotate-180')} />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[28rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-3"
-              aria-label="备用表达风格设置"
-            >
-              <DynamicConfigForm
-                schema={alternateStyleSchema}
-                values={sectionValues.personality ?? {}}
-                onChange={(field, value) => updateSectionValueByPath('personality', [field], value)}
-                basePath="personality"
-                hooks={fieldHooks}
-              />
-            </PopoverContent>
-          </Popover>
-        )}
-        {basicChatPromptSchema && (
+  const fieldTrailingContent = basicChatPromptSchema
+    ? {
+        'personality.reply_style': (
           <DynamicConfigForm
             schema={basicChatPromptSchema}
             values={(sectionValues.chat?.reply_style as ConfigSectionData) ?? {}}
@@ -1204,10 +1081,9 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
             hooks={fieldHooks}
             advancedVisible={advancedVisible}
           />
-        )}
-      </div>
-    ),
-  }
+        ),
+      }
+    : {}
 
   // 仅调整展示归属，身份信息与聊天提示词仍通过原配置路径读写。
   const getDisplaySectionSchema = (sectionName: string, schema: ConfigSchema): ConfigSchema => {
@@ -1218,7 +1094,12 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
       return {
         ...schema,
         uiLabel: '身份与人格',
-        fields: schema.fields.filter((field) => ![...alternateStyleFieldNames, 'profiles', 'selected_profile'].includes(field.name)),
+        fields: schema.fields.filter(
+          (field) =>
+            !['multiple_probability', 'multiple_reply_style', 'profiles', 'selected_profile'].includes(
+              field.name
+            )
+        ),
         nested: Object.fromEntries(Object.entries(schema.nested ?? {}).filter(([name]) => name !== 'profiles')),
       }
     }
@@ -1597,29 +1478,6 @@ function DynamicConfigTabs(props: DynamicConfigTabsProps) {
           {renderTabContent(tab)}
         </TabsContent>
       ))}
-      <AlertDialog
-        open={experimentalNoticeOpen}
-        onOpenChange={(open) => {
-          if (open) {
-            setExperimentalNoticeOpen(true)
-            return
-          }
-
-          dismissExperimentalNotice()
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>实验性功能</AlertDialogTitle>
-            <AlertDialogDescription className="leading-6">
-              实验性功能指的是尚未完善、并不适用于所有麦麦、用于测试、可能移除，或可能具有有趣效果的功能选项。请斟酌开启，遇见预料之外的问题时，优先关闭实验性功能看看。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={dismissExperimentalNotice}>我知道了</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Tabs>
   )
 }

@@ -16,6 +16,12 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
+vi.mock('@/components/use-theme', () => ({
+  useTheme: () => ({
+    themeConfig: { dashboardStyle: 'default' },
+  }),
+}))
+
 vi.mock('@/hooks/use-background', () => ({
   useBackground: () => ({
     config: { type: 'color', color: '#123456' },

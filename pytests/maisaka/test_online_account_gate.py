@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.maisaka.turn_trigger.gates import DynamicReplyTurnGate
+from src.maisaka.turn_trigger.gates import evaluate_fallback_turn_gate
 from src.platform_io import DriverDescriptor, DriverKind, PlatformIOManager
 from src.services.bot_account_service import get_online_bot_accounts
 
@@ -10,7 +10,7 @@ from src.services.bot_account_service import get_online_bot_accounts
 def test_private_message_gate_tracks_gateway_disconnect_and_reconnect(monkeypatch) -> None:
     manager = PlatformIOManager()
     monkeypatch.setattr("src.platform_io.get_platform_io_manager", lambda: manager)
-    gate = DynamicReplyTurnGate(SimpleNamespace(log_prefix="[测试私聊]", chat_stream=SimpleNamespace(is_group_session=False)))
+    runtime = SimpleNamespace(log_prefix="[测试私聊]", chat_stream=SimpleNamespace(is_group_session=False))
     message = SimpleNamespace(platform="qq", message_info=SimpleNamespace(user_info=SimpleNamespace(user_id="old-bot")))
 
     def register(driver_id: str, account_id: str, platform: str = "qq") -> None:
@@ -23,18 +23,18 @@ def test_private_message_gate_tracks_gateway_disconnect_and_reconnect(monkeypatc
 
     register("current", "current-bot")
     register("other-platform", "old-bot", "telegram")
-    assert gate.evaluate(pending_messages=[message], frequency=1.0).should_trigger
+    assert evaluate_fallback_turn_gate(runtime, [message]).should_trigger
 
     register("old", "old-bot")
     register("duplicate", "old-bot")
-    assert not gate.evaluate(pending_messages=[message], frequency=1.0).should_trigger
+    assert not evaluate_fallback_turn_gate(runtime, [message]).should_trigger
     manager.driver_registry.unregister("old")
-    assert not gate.evaluate(pending_messages=[message], frequency=1.0).should_trigger
+    assert not evaluate_fallback_turn_gate(runtime, [message]).should_trigger
     manager.driver_registry.unregister("duplicate")
-    assert gate.evaluate(pending_messages=[message], frequency=1.0).should_trigger
+    assert evaluate_fallback_turn_gate(runtime, [message]).should_trigger
 
     register("reconnected", "old-bot")
-    assert not gate.evaluate(pending_messages=[message], frequency=1.0).should_trigger
+    assert not evaluate_fallback_turn_gate(runtime, [message]).should_trigger
 
 
 @pytest.mark.parametrize("platform, expected", [("webui", {"self"}), ("qq", set())])

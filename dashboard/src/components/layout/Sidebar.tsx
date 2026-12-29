@@ -39,7 +39,7 @@ export function Sidebar({
   onSidebarFix,
   onSidebarToggle,
 }: SidebarProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { themeConfig } = useTheme()
   const isMillennium = themeConfig.dashboardStyle === 'millennium'
   // 原版风格的侧栏模式开关都放在 Logo 行右侧，顶栏左端不再放折线按钮。
@@ -298,14 +298,10 @@ export function Sidebar({
                 >
                   <h3
                     data-dashboard-sidebar-section-title="true"
-                    data-dashboard-sidebar-title-stacked={
-                      isMillennium && (i18n.resolvedLanguage || i18n.language).startsWith('zh')
-                        ? 'true'
-                        : undefined
-                    }
+                    data-dashboard-sidebar-title-stacked={isMillennium ? 'true' : undefined}
                     className={cn(
-                      'text-muted-foreground/60 text-sm font-semibold tracking-wider whitespace-nowrap uppercase',
-                      isMillennium && 'lg:break-words lg:whitespace-normal lg:normal-case'
+                      'text-muted-foreground/70 text-xs font-medium tracking-wide whitespace-nowrap',
+                      isMillennium && 'lg:break-words lg:whitespace-normal'
                     )}
                   >
                     {section.literalTitle ? section.title : t(section.title)}

@@ -118,7 +118,6 @@ async def test_cycle_saves_tool_records_before_webui_broadcast_with_console_off(
     runtime._max_internal_rounds = 10
     runtime._monitor_run_id = "test-run"
     runtime._agent_state = "idle"
-    runtime._idle_backoff = SimpleNamespace(record_cycle_result=lambda reason: None)
     monkeypatch.setattr(runtime, "record_idle_cycle_result", lambda reason: None, raising=False)
     engine = MaisakaReasoningEngine(runtime)
     cycle = SimpleNamespace(cycle_id=1, time_records={})

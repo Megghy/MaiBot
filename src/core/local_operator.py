@@ -55,24 +55,6 @@ def normalize_operator_permissions(permission_list: Iterable[str]) -> Set[str]:
     return normalized
 
 
-def has_plugin_management_permission(
-    platform: str,
-    user_id: str,
-    permission_list: Iterable[str],
-    *,
-    local_operator: bool,
-    relayed_by_plugin: bool = False,
-) -> bool:
-    """判断用户是否具有插件生命周期管理权限。"""
-
-    if relayed_by_plugin:
-        return False
-    if local_operator:
-        return True
-    scoped_user_id = build_scoped_user_id(platform, user_id)
-    return bool(scoped_user_id) and scoped_user_id in normalize_operator_permissions(permission_list)
-
-
 def has_command_permission(
     command_id: str,
     platform: str,
@@ -88,12 +70,10 @@ def has_command_permission(
 
     if relayed_by_plugin:
         return False
-    if has_plugin_management_permission(
-        platform,
-        user_id,
-        operator_permissions,
-        local_operator=local_operator,
-    ):
+    if local_operator:
+        return True
+    scoped_user_id = build_scoped_user_id(platform, user_id)
+    if scoped_user_id and scoped_user_id in normalize_operator_permissions(operator_permissions):
         return True
 
     rule = command_permissions.get(command_id)
@@ -108,5 +88,4 @@ def has_command_permission(
         rule_chats = rule.allow_chats
     allowed_users = normalize_operator_permissions(rule_users)
     allowed_chats = {chat_id.strip() for chat_id in rule_chats if chat_id.strip()}
-    scoped_user_id = build_scoped_user_id(platform, user_id)
     return scoped_user_id in allowed_users or session_id in allowed_chats

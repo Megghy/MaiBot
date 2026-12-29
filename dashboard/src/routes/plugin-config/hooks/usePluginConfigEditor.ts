@@ -262,6 +262,7 @@ export function usePluginConfigEditor(options: UsePluginConfigEditorOptions) {
     schema,
     configError,
     config,
+    originalConfig,
     sourceCode,
     handleSourceCodeChange,
     handleFieldChange,

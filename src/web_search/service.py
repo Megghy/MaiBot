@@ -1,6 +1,6 @@
 """联网服务调用入口：选择服务、校验参数、规范化结果和限制调用时限。"""
 
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from urllib.parse import urlsplit
 import asyncio
 
@@ -12,7 +12,6 @@ from .adapters.anysearch import AnySearchAdapter
 from .adapters.deepseek import DeepSeekAdapter
 from .adapters.exa import ExaAdapter
 from .adapters.firecrawl import FirecrawlAdapter
-from .adapters.stepsearch import MCPCaller, StepSearchAdapter
 from .adapters.tavily import TavilyAdapter
 from .config import WebRuntimeConfig
 from .models import PageResult, SearchResult, WebSearchError
@@ -30,7 +29,7 @@ def validate_url(url: str) -> str:
 
 
 class WebSearchService:
-    def __init__(self, mcp: MCPCaller, transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
+    def __init__(self, mcp: Any = None, transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
         self.mcp = mcp
         self.transport = transport
 
@@ -60,7 +59,7 @@ class WebSearchService:
         elif settings.adapter == "firecrawl":
             adapter = FirecrawlAdapter(settings, self.transport)
         else:
-            adapter = StepSearchAdapter(settings, self.mcp, invocation, context)
+            raise WebSearchError(f"不支持的联网服务协议：{settings.adapter}")
         arguments = invocation.arguments
         try:
             async with asyncio.timeout(settings.timeout):

@@ -52,7 +52,7 @@ const baseTask: TaskConfig = {
 afterEach(() => cleanup())
 
 describe('TaskConfigCard 缺口', () => {
-  it('缺省字段回落到空模型列表、温度 0.7、Token 4096 与 balance', () => {
+  it('缺省字段回落到空模型列表与 balance，未选模型时不展开参数面板', () => {
     render(
       <TaskConfigCard
         title="缺省任务"
@@ -64,10 +64,48 @@ describe('TaskConfigCard 缺口', () => {
     )
 
     expect(screen.getByTestId('multi-select')).toHaveAttribute('data-selected', '')
-    expect(screen.getByLabelText('温度')).toHaveValue(0.7)
-    expect(screen.getByTestId('temperature-slider')).toHaveTextContent('0.7')
-    expect(screen.getByDisplayValue('4096')).toBeInTheDocument()
+    expect(screen.queryByLabelText('温度')).toBeNull()
     expect(screen.getByTestId('select-root')).toHaveAttribute('data-value', 'balance')
+  })
+
+  it('多模型任务展示序号回退链（1 主力 → 2 备选）与思考档位徽标', () => {
+    render(
+      <TaskConfigCard
+        title="回复模型"
+        description="回退链"
+        taskConfig={{
+          model_list: ['gpt-pro', 'deepseek-chat'],
+          selection_strategy: 'sequential',
+        }}
+        modelNames={['gpt-pro', 'deepseek-chat']}
+        models={[
+          {
+            name: 'gpt-pro',
+            model_identifier: 'gpt-pro',
+            model_type: 'llm',
+            api_provider: 'openai',
+            price_in: 1,
+            price_out: 2,
+            extra_params: { reasoning_effort: 'high' },
+          },
+          {
+            name: 'deepseek-chat',
+            model_identifier: 'deepseek-chat',
+            model_type: 'llm',
+            api_provider: 'deepseek',
+            price_in: 1,
+            price_out: 2,
+            extra_params: { enable_thinking: false },
+          },
+        ]}
+        onChange={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText('主力')).toBeInTheDocument()
+    expect(screen.getByText('备选')).toBeInTheDocument()
+    expect(screen.getByText('思考·高')).toBeInTheDocument()
+    expect(screen.getByText('关闭思考')).toBeInTheDocument()
   })
 
   it('温度非法值被忽略，越界值被钳制到 0 和 2', () => {
@@ -95,7 +133,7 @@ describe('TaskConfigCard 缺口', () => {
 
   it('高级模式、单选、导览标记与硬超时缺省值/非法值', () => {
     const onChange = vi.fn()
-    const { container } = render(
+    render(
       <TaskConfigCard
         title="嵌入任务"
         description="高级"
@@ -109,10 +147,9 @@ describe('TaskConfigCard 缺口', () => {
       />
     )
 
-    expect(container.firstChild).toHaveClass('bg-amber-50/30')
-    // 单选模型任务改用下拉单选，不再渲染多选标签列表
+    // 单选模型任务改用下拉单选，不再渲染多选标签列表（索引 0 为选择策略，索引 1 为模型单选）
     expect(screen.queryByTestId('multi-select')).toBeNull()
-    expect(screen.getAllByTestId('select-root')[0]).toHaveAttribute('data-value', 'alpha')
+    expect(screen.getAllByTestId('select-root')[1]).toHaveAttribute('data-value', 'alpha')
     expect(document.querySelector('[data-tour="embedding-models"]')).not.toBeNull()
 
     // 硬超时缺省时不预填，输入框为空、由 placeholder 提示后端默认值 240 秒

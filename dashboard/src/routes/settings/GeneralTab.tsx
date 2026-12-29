@@ -1,43 +1,122 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { LANGUAGE_CODES, LANGUAGE_NAMES } from '@/components/layout/language-options'
-import type { LanguageCode } from '@/components/layout/language-options'
 import { Card } from '@/components/ui/card'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Label } from '@/components/ui/label'
+import { Slider } from '@/components/ui/slider'
+import { Switch } from '@/components/ui/switch'
+import { getSetting, setSetting } from '@/lib/settings-manager'
 
-import { SelfUpdateCard } from './SelfUpdateCard'
-
-/**
- * 通用设置：桌面端与手机端统一在此切换界面语言、管理主程序更新。
- */
 export function GeneralTab() {
-  const { t, i18n } = useTranslation()
-  const currentLang = (i18n.resolvedLanguage ?? i18n.language).split('-')[0] as LanguageCode
+  const { t } = useTranslation()
+  const [enableAvatarFetch, setEnableAvatarFetch] = useState(() => getSetting('enableAvatarFetch'))
+  const [dataSyncInterval, setDataSyncInterval] = useState(() => getSetting('dataSyncInterval'))
+  const [logCacheSize, setLogCacheSize] = useState(() => getSetting('logCacheSize'))
+  const [wsReconnectInterval, setWsReconnectInterval] = useState(() =>
+    getSetting('wsReconnectInterval')
+  )
+  const [wsMaxReconnectAttempts, setWsMaxReconnectAttempts] = useState(() =>
+    getSetting('wsMaxReconnectAttempts')
+  )
 
   return (
-    <div className="space-y-6 sm:space-y-8">
-      <Card className="overflow-hidden p-0">
-        <div className="flex min-h-12 items-center gap-3 px-4 py-2 text-base">
-          <span className="flex-1">{t('header.switchLanguage')}</span>
-          <Select
-            value={currentLang}
-            onValueChange={(value) => void i18n.changeLanguage(value)}
-          >
-            <SelectTrigger aria-label={t('header.switchLanguage')} className="w-36 shrink-0">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {LANGUAGE_CODES.map((code) => (
-                <SelectItem key={code} value={code}>
-                  {LANGUAGE_NAMES[code]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+    <div className="space-y-4 sm:space-y-6">
+      <Card className="p-4 sm:p-6">
+        <div className="flex items-center justify-between gap-4">
+          <Label htmlFor="general-enable-avatar-fetch" className="text-sm font-medium">
+            {t('settings.other.enableAvatarFetch')}
+          </Label>
+          <Switch
+            id="general-enable-avatar-fetch"
+            checked={enableAvatarFetch}
+            onCheckedChange={(checked) => {
+              setEnableAvatarFetch(checked)
+              setSetting('enableAvatarFetch', checked)
+            }}
+            aria-label={t('settings.other.enableAvatarFetch')}
+          />
         </div>
       </Card>
-      {/* 主程序更新 */}
-      <SelfUpdateCard />
+
+      <Card className="space-y-5 p-4 sm:p-6">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <Label className="text-sm font-medium">
+              {t('settings.other.dataSyncIntervalLabel')}
+            </Label>
+            <span className="text-muted-foreground text-sm tabular-nums">
+              {dataSyncInterval} {t('settings.other.dataSyncIntervalUnit')}
+            </span>
+          </div>
+          <Slider
+            value={[dataSyncInterval]}
+            onValueChange={([value]) => {
+              setDataSyncInterval(value)
+              setSetting('dataSyncInterval', value)
+            }}
+            min={10}
+            max={120}
+            step={5}
+          />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <Label className="text-sm font-medium">{t('settings.other.logCache')}</Label>
+            <span className="text-muted-foreground text-sm tabular-nums">
+              {logCacheSize} {t('settings.other.logCacheSizeUnit')}
+            </span>
+          </div>
+          <Slider
+            value={[logCacheSize]}
+            onValueChange={([value]) => {
+              setLogCacheSize(value)
+              setSetting('logCacheSize', value)
+            }}
+            min={100}
+            max={5000}
+            step={100}
+          />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <Label className="text-sm font-medium">{t('settings.other.wsReconnectLabel')}</Label>
+            <span className="text-muted-foreground text-sm tabular-nums">
+              {wsReconnectInterval / 1000} {t('settings.other.wsReconnectUnit')}
+            </span>
+          </div>
+          <Slider
+            value={[wsReconnectInterval]}
+            onValueChange={([value]) => {
+              setWsReconnectInterval(value)
+              setSetting('wsReconnectInterval', value)
+            }}
+            min={1000}
+            max={10000}
+            step={500}
+          />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <Label className="text-sm font-medium">{t('settings.other.wsMaxReconnectLabel')}</Label>
+            <span className="text-muted-foreground text-sm tabular-nums">
+              {wsMaxReconnectAttempts} {t('settings.other.wsMaxReconnectUnit')}
+            </span>
+          </div>
+          <Slider
+            value={[wsMaxReconnectAttempts]}
+            onValueChange={([value]) => {
+              setWsMaxReconnectAttempts(value)
+              setSetting('wsMaxReconnectAttempts', value)
+            }}
+            min={3}
+            max={30}
+            step={1}
+          />
+        </div>
+      </Card>
     </div>
   )
 }

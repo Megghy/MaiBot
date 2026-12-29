@@ -201,3 +201,71 @@ export function validateThinkingParams(
 
   return null
 }
+
+export interface ModelThinkingBadgeInfo {
+  label: string
+  disabled?: boolean
+}
+
+const EFFORT_LABELS: Record<string, string> = {
+  minimal: '极简',
+  low: '低',
+  medium: '中',
+  high: '高',
+  max: '极高',
+  xhigh: '极高',
+}
+
+/** 从模型 extra_params 提炼紧凑的思考档位/开关徽标，供任务卡片与模型表展示。 */
+export function getModelThinkingBadge(
+  extraParams: Record<string, unknown> | undefined
+): ModelThinkingBadgeInfo | null {
+  if (!extraParams || typeof extraParams !== 'object') return null
+
+  const reasoningEffort = extraParams.reasoning_effort
+  if (typeof reasoningEffort === 'string' && reasoningEffort.trim()) {
+    const key = reasoningEffort.trim().toLowerCase()
+    return { label: `思考·${EFFORT_LABELS[key] ?? reasoningEffort.trim()}` }
+  }
+
+  if (isRecord(extraParams.reasoning)) {
+    const effort = extraParams.reasoning.effort
+    if (typeof effort === 'string' && effort.trim()) {
+      const key = effort.trim().toLowerCase()
+      return { label: `思考·${EFFORT_LABELS[key] ?? effort.trim()}` }
+    }
+  }
+
+  if (isRecord(extraParams.thinking)) {
+    const type = extraParams.thinking.type
+    if (type === 'disabled') {
+      return { label: '关闭思考', disabled: true }
+    }
+    const budget = extraParams.thinking.budget_tokens ?? extraParams.thinking.thinking_budget
+    if (typeof budget === 'number' && Number.isFinite(budget) && budget > 0) {
+      return { label: `思考·${budget >= 1000 ? `${Math.round(budget / 1000)}k` : budget}` }
+    }
+    if (typeof type === 'string' && type.trim()) {
+      const normalized = type.trim().toLowerCase()
+      if (normalized === 'enabled') return { label: '思考·开' }
+      if (normalized === 'auto' || normalized === 'adaptive') {
+        return { label: `思考·${normalized === 'auto' ? '自动' : '自适应'}` }
+      }
+      return { label: `思考·${type.trim()}` }
+    }
+  }
+
+  const topBudget = extraParams.thinking_budget
+  if (typeof topBudget === 'number' && Number.isFinite(topBudget) && topBudget > 0) {
+    return { label: `思考·${topBudget >= 1000 ? `${Math.round(topBudget / 1000)}k` : topBudget}` }
+  }
+
+  if (extraParams.enable_thinking === true) {
+    return { label: '思考·开' }
+  }
+  if (extraParams.enable_thinking === false) {
+    return { label: '关闭思考', disabled: true }
+  }
+
+  return null
+}

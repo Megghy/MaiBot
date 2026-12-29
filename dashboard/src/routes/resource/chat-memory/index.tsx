@@ -270,7 +270,7 @@ export function ChatMemoryPage() {
                     size="sm"
                     disabled={session.runtime.buffered_messages === 0}
                     onClick={() => void flush(session.session_id)}
-                    title="把缓冲中的消息立即交给 Historian 摘要"
+                    title="立即摘要缓冲消息"
                   >
                     <Send className="h-4 w-4" />
                     缓冲 {session.runtime.buffered_messages}/{config.window_max_messages}
@@ -335,7 +335,7 @@ export function ChatMemoryPage() {
                     />
                   </TabsContent>
                   <TabsContent value="candidates" className="mt-0 flex min-h-0 flex-1 flex-col">
-                    <CandidatesTab sessionId={session.session_id} />
+                    <CandidatesTab sessionId={session.session_id} onForm={setFormRequest} />
                   </TabsContent>
                   <TabsContent value="recall" className="mt-0 flex min-h-0 flex-1 flex-col">
                     <RecallTab sessionId={session.session_id} />

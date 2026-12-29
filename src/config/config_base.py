@@ -133,7 +133,7 @@ class AttrDocBase:
 
 
 class ConfigBase(BaseModel, AttrDocBase):
-    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+    model_config = ConfigDict(validate_assignment=True, extra="ignore")
     _validate_any: bool = True  # 是否验证 Any 类型的使用，默认为 True
     suppress_any_warning: bool = False  # 是否抑制 Any 类型使用的警告，默认为 False，仅仅在_validate_any 为 False 时生效
 

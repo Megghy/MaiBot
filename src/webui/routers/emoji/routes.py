@@ -558,7 +558,7 @@ def get_emoji_stats(maibot_session: Optional[str] = Cookie(None)) -> Dict[str, A
             "data": {
                 "total": total,
                 "recent_count": recent_count,
-                "collecting_enabled": global_config.emoji.steal_emoji,
+                "collecting_enabled": False,
                 "registered": registered,
                 "banned": banned,
                 "unregistered": total - registered,

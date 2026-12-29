@@ -83,7 +83,7 @@ describe('plugin-api/marketplace', () => {
       const stats = { plugin_id: 'plugin-a', downloads: 12, likes: 3, rating: 4, comment_count: 2 }
       httpMocks.backendApi.get.mockResolvedValue({ source: 'official', plugins: [createMarketItem({ stats })] })
       const marketplace = await loadMarketplace()
-      expect((await marketplace.fetchPluginList())[0]).toMatchObject({ downloads: 12, rating: 4, marketplace_stats: stats })
+      expect((await marketplace.fetchPluginList())[0]).toMatchObject({ downloads: 12, rating: 4 })
       await marketplace.fetchPluginList()
       expect(httpMocks.backendApi.get).toHaveBeenCalledTimes(1)
       await marketplace.fetchPluginList({ forceRefresh: true })

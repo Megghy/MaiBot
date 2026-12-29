@@ -125,27 +125,6 @@ def test_compaction_uses_image_descriptions_without_encoding_binary():
     assert all("base64" not in batch for batch in batches)
 
 
-def test_replyer_matches_eager_output(monkeypatch):
-    from src.chat.replyer.maisaka_generator_base import BaseMaisakaReplyGenerator
-    from src.config.config import global_config
-    monkeypatch.setattr(global_config.visual, "max_image_num", 2)
-    monkeypatch.setattr(global_config.debug, "replyer_retro_prompt", False)
-    service = BaseMaisakaReplyGenerator(llm_client_cls=lambda **kwargs: None, load_prompt_func=lambda *args, **kwargs: "prompt")
-    # 使用通用图文夹具隔离 IM 来源检查，仍走真实历史构建、筛选和编码链路。
-    monkeypatch.setattr(service, "_is_replyer_filtered_history_message", lambda message: False)
-    for name in ("_build_keyword_reaction_prompt", "_build_system_prompt", "_build_final_user_message",
-                 "_build_temporary_reply_style_message", "_select_temporary_reply_style",
-                 "_build_reply_reference_message", "_build_requested_reply_style_message"):
-        monkeypatch.setattr(service, name, lambda *args, **kwargs: "fixed")
-    entries = history()
-    kwargs = dict(reply_message=None, reply_reason="reason", enable_visual_message=True)
-    expected = service._build_request_messages.__wrapped__(service, entries, **kwargs)
-    with patch.object(context, "_encode_image_for_context", wraps=context._encode_image_for_context) as encode:
-        actual = service._build_request_messages(entries, **kwargs)
-    assert encode.call_count == 2
-    assert [item.parts for item in actual] == [item.parts for item in expected]
-
-
 @pytest.mark.parametrize("limit", [0, 2, 5])
 @pytest.mark.parametrize("mode", ["RGB", "RGBA"])
 @pytest.mark.parametrize("quality,max_image_side", [("normal", 512), ("high", 1024)])
@@ -155,7 +134,6 @@ def test_retro_replyer_resizes_only_retained_images(monkeypatch, limit, mode, qu
 
     monkeypatch.setattr(global_config.visual, "max_image_num", limit)
     monkeypatch.setattr(global_config.visual, "image_quality", quality)
-    monkeypatch.setattr(global_config.debug, "replyer_retro_prompt", True)
     service = object.__new__(BaseMaisakaReplyGenerator)
     # 仅隔离模板和 IM 来源依赖，保留实际入口、图片筛选、缩放及延迟编码链路。
     monkeypatch.setattr(service, "_is_replyer_filtered_history_message", lambda message: False)

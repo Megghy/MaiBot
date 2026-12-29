@@ -178,7 +178,6 @@ export function NavItem({
       'lg:w-[var(--layout-sidebar-nav-item-collapsed-width)] lg:justify-center lg:px-0'
   )
   const commonLinkProps = {
-    'data-tour': item.tourId,
     'data-dashboard-nav-item': 'true',
     'data-active': isActive ? 'true' : 'false',
     'aria-label': promptWarning ? `${label}：Prompt 模板不兼容或缺少变量，请检查` : label,

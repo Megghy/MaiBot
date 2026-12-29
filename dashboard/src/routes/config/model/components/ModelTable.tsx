@@ -2,9 +2,10 @@
  * 模型列表 - 桌面端表格视图
  */
 import React from 'react'
-import { Loader2, Pencil, Trash2, Zap } from 'lucide-react'
+import { Loader2, Pencil, Sparkles, Trash2, Zap } from 'lucide-react'
 
 import type { ModelTestResult } from '@/lib/config-api'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DataPanel } from '@/components/ui/surface'
@@ -16,7 +17,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { cn } from '@/lib/utils'
 
+import { getModelThinkingBadge } from '../thinkingFormats'
 import type { ModelInfo } from '../types'
 import { AddModelMenu, type ModelCreationType } from './AddModelMenu'
 
@@ -156,6 +159,7 @@ export const ModelTable = React.memo(function ModelTable({
                 const isTesting = testingModels.has(model.name)
                 const testResult = modelTestResults.get(model.name)
                 const testStatus = getModelTestStatus(testResult, isTesting)
+                const thinkingBadge = getModelThinkingBadge(model.extra_params)
                 return (
                   <TableRow key={displayIndex}>
                     <TableCell>
@@ -183,10 +187,28 @@ export const ModelTable = React.memo(function ModelTable({
                       >
                         {model.name}
                       </span>
-                      {!!model.price_periods?.length && (
-                        <span className="block truncate text-xs font-normal text-muted-foreground">
-                          {model.price_periods.length} 个价格时段
-                        </span>
+                      {(thinkingBadge || !!model.price_periods?.length) && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          {thinkingBadge && (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'h-4 gap-0.5 px-1 py-0 text-[10px] font-normal',
+                                thinkingBadge.disabled
+                                  ? 'text-muted-foreground'
+                                  : 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                              )}
+                            >
+                              {!thinkingBadge.disabled && <Sparkles className="h-2.5 w-2.5" />}
+                              {thinkingBadge.label}
+                            </Badge>
+                          )}
+                          {!!model.price_periods?.length && (
+                            <span className="text-muted-foreground truncate text-xs font-normal">
+                              {model.price_periods.length} 个价格时段
+                            </span>
+                          )}
+                        </div>
                       )}
                     </TableCell>
                     <TableCell className="max-w-xs truncate" title={model.model_identifier}>

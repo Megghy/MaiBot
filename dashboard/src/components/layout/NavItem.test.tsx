@@ -49,7 +49,6 @@ const baseItem: MenuItem = {
   icon: TestIcon,
   label: 'sidebar.menu.modelManagement',
   path: '/config/model',
-  tourId: 'sidebar-model-management',
 }
 
 function renderNavItem(overrides?: {
@@ -79,7 +78,6 @@ describe('NavItem', () => {
 
     const link = screen.getByRole('link', { name: 'sidebar.menu.modelManagement' })
     expect(link).toHaveAttribute('href', '/config/model')
-    expect(link).toHaveAttribute('data-tour', 'sidebar-model-management')
     expect(link).toHaveAttribute('data-dashboard-nav-item', 'true')
     // 匹配函数应以 item.path 作为目标路由调用
     expect(matchRouteMock).toHaveBeenCalledWith({ to: '/config/model' })

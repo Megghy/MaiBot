@@ -1,17 +1,18 @@
 import { createElement } from 'react'
 import {
+  Activity,
   Box,
+  BrainCircuit,
   FileText,
   HardDrive,
   Home,
   MessageCircle,
   MessagesSquare,
-  Monitor,
   Puzzle,
+  ScrollText,
   Settings,
+  SlidersHorizontal,
   Smile,
-  Store,
-  Wifi,
 } from 'lucide-react'
 
 import { createStreamlineIcon } from '@/components/ui/streamline-menu-icon'
@@ -19,16 +20,18 @@ import { createStreamlineIcon } from '@/components/ui/streamline-menu-icon'
 import type { MenuIcon, MenuSection } from './types'
 
 const HomeIcon = createStreamlineIcon('allergens-fish-remix', Home)
-const LocalChatIcon = createStreamlineIcon('desktop-chat-remix', MessageCircle)
 const BotConfigIcon = createStreamlineIcon('page-setting-remix', Settings)
 const ModelIcon = createStreamlineIcon('module-remix', Box)
 const PromptIcon = createStreamlineIcon('script-1-remix', FileText)
-const EmojiIcon = createStreamlineIcon('sticker-circle-remix', Smile)
-const ChatMemoryIcon = createStreamlineIcon('chat-two-bubbles-oval-remix', MessagesSquare)
 const PluginConfigIcon = createStreamlineIcon('application-add-remix', Puzzle)
-const AdapterManagementIcon = createStreamlineIcon('router-wifi-network-solid', Wifi)
-const PluginMarketIcon = createStreamlineIcon('store-2-solid', Store)
+const ChatMemoryIcon = createStreamlineIcon('chat-two-bubbles-oval-remix', MessagesSquare)
+const EmojiIcon = createStreamlineIcon('sticker-circle-remix', Smile)
+const LocalChatIcon = createStreamlineIcon('desktop-chat-remix', MessageCircle)
 const DataTransferIcon: MenuIcon = (props) => createElement(HardDrive, props)
+const MonitorIcon: MenuIcon = (props) => createElement(Activity, props)
+const ReasoningIcon: MenuIcon = (props) => createElement(BrainCircuit, props)
+const LogsIcon: MenuIcon = (props) => createElement(ScrollText, props)
+const SystemSettingsIcon: MenuIcon = (props) => createElement(SlidersHorizontal, props)
 
 export const menuSections: MenuSection[] = [
   {
@@ -38,71 +41,86 @@ export const menuSections: MenuSection[] = [
         icon: HomeIcon,
         label: 'sidebar.menu.home',
         path: '/',
-        searchDescription: 'search.items.homeDesc',
       },
-      { icon: LocalChatIcon, label: 'workspace.chat', path: '/chat' },
-      { icon: Monitor, label: 'chat.computerDesktop', path: '/computer', featureFlag: 'computer' },
     ],
   },
   {
-    title: 'sidebar.groups.botConfig',
+    title: 'sidebar.groups.coreConfig',
     items: [
       {
         icon: BotConfigIcon,
         label: 'sidebar.menu.botMainConfig',
         path: '/config/bot',
-        searchDescription: 'search.items.botConfigDesc',
       },
       {
         icon: ModelIcon,
         label: 'sidebar.menu.modelManagement',
         path: '/config/model',
-        searchDescription: 'search.items.modelDesc',
-        tourId: 'sidebar-model-management',
       },
       {
-        icon: AdapterManagementIcon,
-        label: 'sidebar.menu.adapterManagement',
-        path: '/adapter-management',
+        icon: PromptIcon,
+        label: 'sidebar.menu.promptManagement',
+        path: '/config/prompts',
+      },
+      {
+        icon: PluginConfigIcon,
+        label: 'sidebar.menu.pluginConfig',
+        path: '/plugin-config',
       },
     ],
   },
   {
-    title: 'sidebar.groups.botResources',
+    title: 'sidebar.groups.memoryResources',
     items: [
+      {
+        icon: ChatMemoryIcon,
+        label: 'sidebar.menu.chatMemory',
+        path: '/resource/chat-memory',
+      },
       {
         icon: EmojiIcon,
         label: 'sidebar.menu.emojiManagement',
         path: '/resource/emoji',
       },
       {
-        icon: ChatMemoryIcon,
-        label: 'sidebar.menu.chatMemory',
-        path: '/resource/chat-memory',
-      },
-    ],
-  },
-  {
-    title: 'sidebar.groups.extensionsMonitor',
-    items: [
-      { icon: PluginConfigIcon, label: 'sidebar.menu.pluginConfig', path: '/plugin-config' },
-      {
-        icon: PluginMarketIcon,
-        label: 'sidebar.menu.pluginMarket',
-        path: '/plugins',
-        searchDescription: 'search.items.pluginsDesc',
-      },
-    ],
-  },
-  {
-    title: 'sidebar.groups.advancedTools',
-    items: [
-      { icon: PromptIcon, label: 'sidebar.menu.promptManagement', path: '/config/prompts' },
-      {
         icon: DataTransferIcon,
         label: 'sidebar.menu.dataTransfer',
         path: '/data-transfer',
-        searchDescription: 'search.items.dataTransferDesc',
+      },
+    ],
+  },
+  {
+    title: 'sidebar.groups.observability',
+    items: [
+      {
+        icon: MonitorIcon,
+        label: 'sidebar.menu.maisakaMonitor',
+        path: '/planner-monitor',
+      },
+      {
+        icon: ReasoningIcon,
+        label: 'sidebar.menu.reasoningProcess',
+        path: '/reasoning-process',
+      },
+      {
+        icon: LogsIcon,
+        label: 'sidebar.menu.logViewer',
+        path: '/logs',
+      },
+      {
+        icon: LocalChatIcon,
+        label: 'sidebar.menu.localChat',
+        path: '/chat',
+      },
+    ],
+  },
+  {
+    title: 'sidebar.groups.system',
+    items: [
+      {
+        icon: SystemSettingsIcon,
+        label: 'sidebar.menu.settings',
+        path: '/settings',
       },
     ],
   },

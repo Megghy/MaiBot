@@ -380,22 +380,81 @@ class SessionMessage(MaiMessage):
                 component.uses_configured_bot_nickname = True
                 return f"@{bot_nickname}"
 
-        from src.common.utils.utils_person import PersonUtils
+        resolved_nickname, resolved_cardname = await self._lookup_at_user_identity(component.target_user_id)
+        if resolved_nickname:
+            component.target_user_nickname = component.target_user_nickname or resolved_nickname
+        if resolved_cardname:
+            component.target_user_cardname = component.target_user_cardname or resolved_cardname
 
-        # 查询用户信息
-        if person_info := PersonUtils.get_person_info_by_user_id_and_platform(component.target_user_id, self.platform):
-            component.target_user_nickname = component.target_user_nickname or person_info.user_nickname
-            if self.message_info.group_info and person_info.group_cardname_list:
-                for group_card in person_info.group_cardname_list:
-                    if group_card.group_id == self.message_info.group_info.group_id:
-                        component.target_user_cardname = group_card.group_cardname
-                        break
         if component.target_user_cardname:  # 优先使用群备注
             return f"@{component.target_user_cardname}"
         elif component.target_user_nickname:  # 其次使用昵称
             return f"@{component.target_user_nickname}"
         else:  # 最后使用用户ID
             return f"@{component.target_user_id}"
+
+    async def _lookup_at_user_identity(self, target_user_id: str) -> Tuple[Optional[str], Optional[str]]:
+        """从会话缓存或历史消息表中反查被 @ 用户的昵称与群名片。"""
+        from src.chat.message_receive.chat_manager import chat_manager
+
+        message_info = getattr(self, "message_info", None)
+        group_info = getattr(message_info, "group_info", None) if message_info is not None else None
+        group_id = group_info.group_id if group_info else None
+
+        for cached_msg in chat_manager.last_messages.values():
+            if cached_msg.platform != self.platform:
+                continue
+            sender = cached_msg.message_info.user_info
+            if sender.user_id != target_user_id:
+                continue
+            cached_group_id = cached_msg.message_info.group_info.group_id if cached_msg.message_info.group_info else None
+            if group_id and cached_group_id == group_id and sender.user_cardname:
+                return sender.user_nickname or None, sender.user_cardname
+            if not group_id and (sender.user_cardname or sender.user_nickname):
+                return sender.user_nickname or None, sender.user_cardname or None
+
+        for session in chat_manager.sessions.values():
+            if session.platform != self.platform or session.is_group_session:
+                continue
+            if session.user_id == target_user_id and (session.user_cardname or session.user_nickname):
+                return session.user_nickname or None, session.user_cardname or None
+
+        def load_from_db() -> Tuple[Optional[str], Optional[str]]:
+            with get_db_session(auto_commit=False) as db_session:
+                if group_id:
+                    stmt_group = (
+                        select(Messages.user_nickname, Messages.user_cardname)
+                        .where(
+                            Messages.platform == self.platform,
+                            Messages.user_id == target_user_id,
+                            Messages.group_id == group_id,
+                        )
+                        .order_by(Messages.id.desc())  # type: ignore[union-attr]
+                        .limit(1)
+                    )
+                    row = db_session.exec(stmt_group).first()
+                    if row is not None and (row[0] or row[1]):
+                        return (row[0] or None), (row[1] or None)
+
+                stmt_any = (
+                    select(Messages.user_nickname, Messages.user_cardname)
+                    .where(
+                        Messages.platform == self.platform,
+                        Messages.user_id == target_user_id,
+                    )
+                    .order_by(Messages.id.desc())  # type: ignore[union-attr]
+                    .limit(1)
+                )
+                row = db_session.exec(stmt_any).first()
+                if row is not None and (row[0] or row[1]):
+                    return (row[0] or None), (None if group_id else (row[1] or None))
+            return None, None
+
+        try:
+            return await asyncio.to_thread(load_from_db)
+        except Exception as exc:
+            logger.debug(f"反查 @ 用户 {target_user_id} 昵称失败: {exc}")
+            return None, None
 
     async def process_voice_component(
         self,

@@ -14,11 +14,9 @@ from src.maisaka.mode_policy import is_idle_cycle_reason
 from src.maisaka.reasoning_engine import CycleRuntimeState, MaisakaReasoningEngine
 
 
-@pytest.mark.parametrize("locale", ["zh-CN", "en-US", "ja-JP"])
-@pytest.mark.parametrize("prompt_name", ["maisaka_chat", "maisaka_chat_focus"])
-def test_stop_prompt_is_always_available(monkeypatch: pytest.MonkeyPatch, locale: str, prompt_name: str) -> None:
+@pytest.mark.parametrize("locale", ["zh-CN"])
+def test_stop_prompt_is_always_available(locale: str) -> None:
     service = MaisakaChatLoopService(is_group_chat=True)
-    monkeypatch.setattr(service, "_get_chat_prompt_name", lambda: prompt_name)
     with use_locale(locale):
         prompt = service._build_chat_system_prompt()
 

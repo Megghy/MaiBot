@@ -68,21 +68,14 @@ describe('settings-manager', () => {
   })
 
   describe('getAllSettings / exportSettings', () => {
-    it('空存储时 getAllSettings 等于默认设置', () => {
+    it('空存储时 getAllSettings 与 exportSettings 等于默认设置', () => {
       expect(getAllSettings()).toEqual(DEFAULT_SETTINGS)
+      expect(exportSettings()).toEqual(DEFAULT_SETTINGS)
     })
 
-    it('exportSettings 附带已完成的引导列表', () => {
-      localStorage.setItem(STORAGE_KEYS.COMPLETED_TOURS, JSON.stringify(['tour-a']))
+    it('exportSettings 返回修改后的配置', () => {
       setSetting('theme', 'dark')
-
-      const exported = exportSettings()
-      expect(exported.theme).toBe('dark')
-      expect(exported.completedTours).toEqual(['tour-a'])
-    })
-
-    it('exportSettings 无引导记录时 completedTours 为空数组', () => {
-      expect(exportSettings().completedTours).toEqual([])
+      expect(exportSettings().theme).toBe('dark')
     })
   })
 
@@ -91,7 +84,7 @@ describe('settings-manager', () => {
       const result = importSettings({
         theme: 'dark',
         logCacheSize: 200,
-        logFontSize: 'xl' as unknown as 'xs', // 非法枚举值应被跳过
+        logFontSize: 'xl' as unknown as 'xs',
         unknownKey: 'x',
       } as Parameters<typeof importSettings>[0])
 
@@ -102,43 +95,23 @@ describe('settings-manager', () => {
       expect(getSetting('logCacheSize')).toBe(200)
     })
 
-    it('类型不匹配的值被跳过', () => {
+    it('类型不匹配或非法枚举的值被跳过', () => {
       const result = importSettings({
         logCacheSize: '200' as unknown as number,
-      })
-
-      expect(result.success).toBe(false)
-      expect(result.skipped).toEqual(['logCacheSize'])
-      expect(getSetting('logCacheSize')).toBe(1000)
-    })
-
-    it('非法主题与非法日志级别被跳过', () => {
-      const result = importSettings({
         theme: 'rainbow' as unknown as 'dark',
         logLevelFilter: 'VERBOSE' as unknown as 'INFO',
       })
 
       expect(result.success).toBe(false)
-      expect(result.skipped).toEqual(['theme', 'logLevelFilter'])
-    })
-
-    it('completedTours 为数组时写入，非数组时跳过', () => {
-      const arrayResult = importSettings({ completedTours: ['a', 'b'] })
-      expect(arrayResult.imported).toEqual(['completedTours'])
-      expect(localStorage.getItem(STORAGE_KEYS.COMPLETED_TOURS)).toBe(JSON.stringify(['a', 'b']))
-
-      const invalidResult = importSettings({
-        completedTours: 'oops' as unknown as string[],
-      })
-      expect(invalidResult.skipped).toEqual(['completedTours'])
+      expect(result.skipped).toEqual(['logCacheSize', 'theme', 'logLevelFilter'])
+      expect(getSetting('logCacheSize')).toBe(1000)
     })
   })
 
   describe('resetAllSettings', () => {
-    it('重置全部设置为默认值并清除引导记录', () => {
+    it('重置全部设置为默认值并触发事件', () => {
       setSetting('theme', 'dark')
       setSetting('logCacheSize', 42)
-      localStorage.setItem(STORAGE_KEYS.COMPLETED_TOURS, JSON.stringify(['tour-a']))
 
       const resetEvents: Event[] = []
       const handler = (event: Event) => {
@@ -153,7 +126,6 @@ describe('settings-manager', () => {
       }
 
       expect(getAllSettings()).toEqual(DEFAULT_SETTINGS)
-      expect(localStorage.getItem(STORAGE_KEYS.COMPLETED_TOURS)).toBeNull()
       expect(resetEvents).toHaveLength(1)
     })
   })
@@ -167,31 +139,32 @@ describe('settings-manager', () => {
 
       const result = clearLocalCache()
 
-      expect(result.clearedKeys.sort()).toEqual(['accent-color', 'maibot-ui-theme', 'maibot_user_id'])
-      // 现状特征化：preservedKeys 始终为空数组，不会记录被保留的键
+      expect(result.clearedKeys.sort()).toEqual([
+        'accent-color',
+        'maibot-ui-theme',
+        'maibot_user_id',
+      ])
       expect(result.preservedKeys).toEqual([])
       expect(localStorage.getItem('third-party-key')).toBe('keep')
       expect(localStorage.getItem('maibot-ui-theme')).toBeNull()
     })
   })
 
-  describe('getStorageUsage', () => {
+  describe('getStorageUsage / formatBytes', () => {
     it('按 UTF-16 双字节统计大小并按大小降序排列', () => {
-      localStorage.setItem('a', 'xy') // (1 + 2) * 2 = 6
-      localStorage.setItem('bb', 'wxyz') // (2 + 4) * 2 = 12
+      localStorage.setItem('a', 'xy')
+      localStorage.setItem('bb', 'wxyz')
 
-      const usage = getStorageUsage()
-
-      expect(usage.items).toBe(2)
-      expect(usage.used).toBe(18)
-      expect(usage.details).toEqual([
-        { key: 'bb', size: 12 },
-        { key: 'a', size: 6 },
-      ])
+      expect(getStorageUsage()).toEqual({
+        items: 2,
+        used: 18,
+        details: [
+          { key: 'bb', size: 12 },
+          { key: 'a', size: 6 },
+        ],
+      })
     })
-  })
 
-  describe('formatBytes', () => {
     it('格式化 0、整数与小数进位', () => {
       expect(formatBytes(0)).toBe('0 B')
       expect(formatBytes(512)).toBe('512 B')

@@ -7,7 +7,6 @@ import pytest
 
 from src.common.i18n import use_locale
 from src.maisaka.chat_loop_service import MaisakaChatLoopService
-from src.maisaka.focus.group_runtime import FocusGroupRuntime
 from src.maisaka.mode_policy import build_consecutive_wait_reminders
 from src.maisaka.runtime import MaisakaHeartFlowChatting
 
@@ -30,18 +29,6 @@ def test_normal_wait_keeps_waiting_beyond_three_and_can_reset() -> None:
     assert runtime._enter_wait_state.call_count == 5
     MaisakaHeartFlowChatting._reset_consecutive_wait_count(runtime, "tool:reply")
     assert build_consecutive_wait_reminders(runtime._consecutive_wait_count) == []
-
-
-def test_focus_wait_keeps_waiting_beyond_three_and_stop_resets() -> None:
-    group = SimpleNamespace(_consecutive_waits=0, _pending={})
-    for count in range(1, 6):
-        result = FocusGroupRuntime.execute_control(group, "wait", {"seconds": 60}, "chat")
-        assert result.success and result.metadata["pause_execution"]
-        assert group._consecutive_waits == count
-        assert group._wait_until is not None
-        assert group._wait_session_id == "chat"
-    FocusGroupRuntime.execute_control(group, "stop", {}, "chat")
-    assert build_consecutive_wait_reminders(group._consecutive_waits) == []
 
 
 def test_wait_reminder_is_in_request_tail_without_persisting_in_history() -> None:

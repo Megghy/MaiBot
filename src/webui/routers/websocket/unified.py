@@ -21,7 +21,6 @@ from src.webui.routers.chat.service import (
     resolve_initial_virtual_identity,
     send_initial_chat_state,
 )
-from src.webui.routers.plugin.progress import get_current_progress
 from src.webui.routers.websocket.auth import verify_ws_token
 from src.webui.routers.websocket.manager import websocket_manager
 from .plugin_runtime import stop_plugin_runtime_subscription, subscribe_plugin_runtime
@@ -121,29 +120,6 @@ async def _handle_logs_subscribe(connection_id: str, request_id: Optional[str], 
         event="snapshot",
         topic="main",
         data={"entries": entries},
-    )
-
-
-async def _handle_plugin_progress_subscribe(connection_id: str, request_id: Optional[str]) -> None:
-    """处理插件进度域订阅请求。
-
-    Args:
-        connection_id: 连接 ID。
-        request_id: 请求 ID。
-    """
-    websocket_manager.subscribe(connection_id, domain="plugin_progress", topic="main")
-    await websocket_manager.send_response(
-        connection_id,
-        request_id=request_id,
-        ok=True,
-        data={"domain": "plugin_progress", "topic": "main"},
-    )
-    await websocket_manager.send_event(
-        connection_id,
-        domain="plugin_progress",
-        event="snapshot",
-        topic="main",
-        data={"progress": get_current_progress()},
     )
 
 
@@ -336,10 +312,6 @@ async def _handle_subscribe(connection_id: str, message: Dict[str, Any]) -> None
 
     if domain == "logs" and topic == "main":
         await _handle_logs_subscribe(connection_id, request_id, data)
-        return
-
-    if domain == "plugin_progress" and topic == "main":
-        await _handle_plugin_progress_subscribe(connection_id, request_id)
         return
 
     if domain == "plugin_runtime" and topic == "main":

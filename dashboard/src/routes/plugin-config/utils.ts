@@ -18,10 +18,6 @@ export function getPluginConfigRoutePath(pathname = window.location.pathname): s
   return isEmbeddedPluginConfigPath(pathname) ? '/plugin-config/embed' : '/plugin-config'
 }
 
-export function getPluginMarketplaceRoutePath(pathname = window.location.pathname): string {
-  return isEmbeddedPluginConfigPath(pathname) ? '/plugins/embed' : '/plugins'
-}
-
 export function getNestedRecord(
   config: Record<string, unknown>,
   path?: string

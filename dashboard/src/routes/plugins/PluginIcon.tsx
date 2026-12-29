@@ -99,38 +99,27 @@ function getFallbackIcon(manifest?: PluginIconManifest, icon?: PluginDisplayIcon
 function getImageSource(
   pluginId: string,
   icon: PluginDisplayIcon,
-  installed?: boolean,
-  marketplaceIconUrl?: string
+  installed?: boolean
 ): string | null {
-  if (icon.type !== 'local') {
+  if (icon.type !== 'local' || !installed) {
     return null
   }
 
-  if (installed) {
-    return `/api/webui/plugins/icon/${encodeURIComponent(pluginId)}`
-  }
-
-  const url = marketplaceIconUrl?.trim()
-  // CNB Raw 禁止跨站嵌图，由 WebUI 同源端点读取。
-  if (url?.startsWith('https://cnb.cool/Mai-with-u/plugin-repo/-/git/raw/')) {
-    return `/api/webui/plugins/market-icon?url=${encodeURIComponent(url)}`
-  }
-  return url || null
+  return `/api/webui/plugins/icon/${encodeURIComponent(pluginId)}`
 }
 
 export function PluginIcon({
   pluginId,
   manifest,
   installed,
-  marketplaceIconUrl,
   className,
-  iconClassName
+  iconClassName,
 }: PluginIconProps) {
   const icon = manifest?.display?.icon
   const [failedImageSource, setFailedImageSource] = useState<string | null>(null)
   const imageSource = useMemo(
-    () => icon ? getImageSource(pluginId, icon, installed, marketplaceIconUrl) : null,
-    [icon, installed, marketplaceIconUrl, pluginId]
+    () => (icon ? getImageSource(pluginId, icon, installed) : null),
+    [icon, installed, pluginId]
   )
 
   const style: CSSProperties | undefined = icon?.background ? { backgroundColor: icon.background } : undefined

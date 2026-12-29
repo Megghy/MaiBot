@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING, Any, Optional
 from rich.traceback import install
 
 import asyncio
-import sys
 import time
 
 from src.common.i18n import t
@@ -12,7 +11,6 @@ from src.common.runtime_loop import set_main_loop
 from src.common.startup_diagnostics import diagnostic_stage, monitor_startup_loop
 from src.config.config import config_manager, global_config
 from src.manager.async_task_manager import async_task_manager
-from src.prompt.prompt_manager import prompt_manager
 
 # from src.api.main import start_api_server
 
@@ -146,15 +144,8 @@ class MainSystem:
         with diagnostic_stage("startup.http"):
             self._start_http_server()
 
-        with diagnostic_stage("startup.import_mcp"):
-            from src.mcp_module.service import get_mcp_service
-
-        get_mcp_service().register_config_reload_callback()
         with diagnostic_stage("startup.first_background_dispatch"):
             await asyncio.sleep(0)
-        # 模板扫描、路径解析和文件读取在线程中完成，避免占住主循环导致 Runner 握手超时。
-        with diagnostic_stage("startup.load_prompts"):
-            await asyncio.to_thread(prompt_manager.load_prompts)
 
         from src.emoji_system.emoji_manager import emoji_manager
 
@@ -193,23 +184,11 @@ class MainSystem:
         chat_memory_service.register_config_reload_callback()
         await chat_memory_service.start()
 
-        from src.agent.service import agent_service
-        from src.computer.service import computer_service
-        from src.desktop_pet.service import desktop_pet_service
-
-        await computer_service.start()
-        await agent_service.start()
-
-        await desktop_pet_service.start()
-
-        # await asyncio.sleep(0.5) #防止logger输出飞了
-
         # 触发 ON_START 事件，事件总线会统一桥接到 IPC 插件运行时。
         from src.core.event_bus import event_bus
         from src.core.types import EventType
 
         await event_bus.emit(event_type=EventType.ON_START)
-        # logger.info("已触发 ON_START 事件")
 
         from src.chat.utils.statistic import OnlineTimeRecordTask, StatisticOutputTask
 
@@ -218,12 +197,6 @@ class MainSystem:
 
         # 添加统计信息输出任务
         await async_task_manager.add_task(StatisticOutputTask())
-
-        # 添加遥测心跳与统计上传任务
-        from src.common.remote import TelemetryHeartBeatTask, TelemetryStatsUploadTask
-
-        await async_task_manager.add_task(TelemetryHeartBeatTask())
-        await async_task_manager.add_task(TelemetryStatsUploadTask())
 
         try:
             init_time = int(1000 * (time.time() - init_start_time))
@@ -264,14 +237,6 @@ class MainSystem:
                 tasks.extend([self.app.run(), self.server.run()])
             else:
                 logger.info("maim_message 已关闭，跳过旧版 WS 和新版 API 服务启动")
-            if global_config.debug.enable_console_input:
-                if sys.stdin.isatty():
-                    from src.cli.bot_console import BotConsole
-
-                    logger.info("已启用终端输入，可输入普通消息或 /clear、/pm 等指令；输入 exit() 关闭终端输入")
-                    tasks.append(BotConsole().run())
-                else:
-                    logger.warning("终端输入已配置为启用，但当前 stdin 不是交互式终端，已跳过")
             image_path_maintenance_needed = await asyncio.to_thread(should_schedule_image_path_maintenance_background)
             if image_path_maintenance_needed:
                 tasks.append(run_image_path_maintenance_background())
@@ -293,18 +258,12 @@ async def main() -> None:
         from src.chat.heart_flow.heartflow_manager import heartflow_manager
         from src.common.logger import stop_ws_broadcasts
         from src.common.shutdown import request_shutdown
-        from src.agent.service import agent_service
-        from src.computer.service import computer_service
-        from src.desktop_pet.service import desktop_pet_service
 
         request_shutdown("main_finally")
         await stop_ws_broadcasts()
-        await desktop_pet_service.stop()
         if system.app is not None:
             await system.app.stop()
         await heartflow_manager.shutdown()
-        await agent_service.stop()
-        await computer_service.stop()
         if system.http_server:
             await system.http_server.shutdown()
         if system.watchdog_task is not None:
@@ -312,7 +271,6 @@ async def main() -> None:
             system.watchdog_task = None
         from src.chat.image_system.image_manager import image_manager
         from src.emoji_system.emoji_manager import emoji_manager
-        from src.mcp_module.service import get_mcp_service
         from src.plugin_runtime.integration import get_plugin_runtime_manager
         from src.maisaka.memory.chat_memory import chat_memory_service
 
@@ -322,7 +280,6 @@ async def main() -> None:
         await get_plugin_runtime_manager().bridge_event("on_stop")
         await get_plugin_runtime_manager().stop()
         await async_task_manager.stop_and_wait_all_tasks()
-        await get_mcp_service().close()
         await config_manager.stop_file_watcher()
         set_main_loop(None)
 

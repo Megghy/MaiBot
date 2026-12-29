@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { ChevronRight, House, LayoutGrid, MessageCircle, Search } from 'lucide-react'
+import { ChevronRight, House, LayoutGrid, MessageCircle } from 'lucide-react'
 import { AnimatePresence, LayoutGroup, MotionConfig, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -45,7 +45,6 @@ const DOCK_HEIGHT_CSS_VAR = '--mobile-dock-height'
 
 interface MobileTabBarProps {
   hidden?: boolean
-  onSearch: () => void
 }
 
 /** 移动端底部标签栏，取代侧栏与汉堡菜单；桌面端（lg 及以上）不渲染。 */
@@ -58,7 +57,7 @@ export function MobileTabBar(props: MobileTabBarProps) {
   }, [isMobile, props.hidden])
 
   if (!isMobile || props.hidden) return null
-  return <TabBarDock onSearch={props.onSearch} />
+  return <TabBarDock />
 }
 
 /** 记录底部浮层的实际高度，供页面留白使用 */
@@ -141,7 +140,7 @@ function pickLatestStageStatus(stageStatuses: Map<string, StageStatusInfo>) {
   return latest
 }
 
-function TabBarDock({ onSearch }: Pick<MobileTabBarProps, 'onSearch'>) {
+function TabBarDock() {
   const { t } = useTranslation()
   const { enableAnimations } = useAnimation()
   const prefersReducedMotion = useReducedMotion()
@@ -297,19 +296,6 @@ function TabBarDock({ onSearch }: Pick<MobileTabBarProps, 'onSearch'>) {
               </AnimatePresence>
             </motion.div>
             {collapsed && (showLive ? liveStrip : <span className="flex-1" />)}
-            <button
-              type="button"
-              data-mobile-tabbar-search="true"
-              onClick={onSearch}
-              aria-label={t('mobileNav.search')}
-              className={cn(
-                'text-foreground flex shrink-0 items-center justify-center rounded-full',
-                collapsed ? 'h-[52px] w-[52px]' : 'h-[62px] w-[62px]',
-                MOBILE_GLASS_CLASS
-              )}
-            >
-              <Search className="h-[22px] w-[22px]" strokeWidth={1.7} aria-hidden="true" />
-            </button>
           </nav>
         </div>
       </LayoutGroup>

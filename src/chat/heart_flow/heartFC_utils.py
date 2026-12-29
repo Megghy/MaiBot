@@ -1,13 +1,7 @@
 from dataclasses import dataclass, field
-from typing import Optional, Dict, TypedDict
+from typing import Dict, Optional
 
 import time
-
-
-class CyclePlanInfo(TypedDict): ...  # TODO: 根据实际需要补充字段
-
-
-class CycleActionInfo(TypedDict): ...  # TODO: 根据实际需要补充字段
 
 
 @dataclass
@@ -23,7 +17,3 @@ class CycleDetail:
     """结束时间，单位为秒，None表示未结束"""
     time_records: Dict[str, float] = field(default_factory=dict)
     """计时器记录，key为计时器名称，value为用时，单位为秒"""
-    loop_plan_info: Optional[CyclePlanInfo] = None
-    """循环计划记录"""
-    loop_action_info: Optional[CycleActionInfo] = None
-    """循环Action调用记录"""

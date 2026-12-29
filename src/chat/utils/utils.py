@@ -1,25 +1,17 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import asyncio
 import random
 import re
 import time
 
-from src.chat.message_receive.chat_manager import chat_manager as _chat_manager
 from src.chat.message_receive.message import SessionMessage
 from src.common.data_models.message_component_data_model import AtComponent
 from src.common.logger import get_logger
 from src.config.config import global_config
-from src.person_info.person_info import Person
 from src.services.bot_account_service import get_bot_accounts
 from src.services.embedding_service import EmbeddingServiceClient
-
-from .llm_sentence_splitter import split_text_with_llm
-from .typo_generator import ChineseTypoGenerator
-
-if TYPE_CHECKING:
-    from src.common.data_models.chat_target_info_data_model import ChatTargetInfo
 
 logger = get_logger("chat_utils")
 _warned_unconfigured_platforms: set[str] = set()
@@ -623,39 +615,12 @@ def _get_random_default_reply() -> str:
 
 def _apply_response_post_processing(
     split_sentences: list[tuple[str, str]],
-    enable_chinese_typo: bool,
 ) -> list[ProcessedResponseSegment]:
-    """对已完成断句的文本执行错别字注入和纠正段处理。"""
-    # 两种断句模式共用此入口：关闭功能时不构建生成器，启用时复用共享数据。
-    typo_generator = None
-    if global_config.chinese_typo.enable and enable_chinese_typo:
-        typo_generator = ChineseTypoGenerator(
-            error_rate=global_config.chinese_typo.error_rate,
-            min_freq=global_config.chinese_typo.min_freq,
-            tone_error_rate=global_config.chinese_typo.tone_error_rate,
-            word_replace_rate=global_config.chinese_typo.word_replace_rate,
-        )
-    segments: list[ProcessedResponseSegment] = []
-    for sentence, sentence_separator in split_sentences:
-        if typo_generator is not None:
-            typoed_text, typo_corrections = typo_generator.create_typo_sentence(sentence)
-            if typo_corrections:
-                if random.random() < 0.5:
-                    quote_previous = (
-                        global_config.chinese_typo.enable_correction_quote
-                        and random.random() < global_config.chinese_typo.correction_quote_probability
-                    )
-                    segments.append(ProcessedResponseSegment(typoed_text, separator=sentence_separator))
-                    segments.append(
-                        ProcessedResponseSegment(typo_corrections, quote_previous=quote_previous, is_correction=True)
-                    )
-                else:
-                    segments.append(ProcessedResponseSegment(sentence, separator=sentence_separator))
-            else:
-                segments.append(ProcessedResponseSegment(typoed_text, separator=sentence_separator))
-        else:
-            segments.append(ProcessedResponseSegment(sentence, separator=sentence_separator))
-    return segments
+    """将断句结果封装为待发送分段。"""
+    return [
+        ProcessedResponseSegment(sentence, separator=sentence_separator)
+        for sentence, sentence_separator in split_sentences
+    ]
 
 
 def _prepare_response_text(
@@ -687,11 +652,10 @@ def _prepare_response_text(
 
 def _apply_post_processing_and_limits(
     split_sentences: list[tuple[str, str]],
-    enable_chinese_typo: bool,
     kaomoji_mapping: dict[str, str],
 ) -> list[ProcessedResponseSegment]:
-    """执行错别字注入、句数超限处理、最大条数合并与颜文字恢复。"""
-    segments = _apply_response_post_processing(split_sentences, enable_chinese_typo)
+    """执行句数超限处理、最大条数合并与颜文字恢复。"""
+    segments = _apply_response_post_processing(split_sentences)
     max_sentence_num = global_config.response_splitter.max_sentence_num
     max_split_num = global_config.response_splitter.max_split_num
 
@@ -722,9 +686,8 @@ def _apply_post_processing_and_limits(
 def process_llm_response_segments(
     text: str,
     enable_splitter: bool = True,
-    enable_chinese_typo: bool = True,
 ) -> list[ProcessedResponseSegment]:
-    """处理回复文本，并保留错别字纠正消息的引用提示。"""
+    """按规则处理并切分回复文本。"""
 
     if not global_config.response_post_process.enable_response_post_process:
         return [ProcessedResponseSegment(text)]
@@ -738,40 +701,18 @@ def process_llm_response_segments(
     else:
         split_sentences = [(cleaned_text, "")]
 
-    return _apply_post_processing_and_limits(split_sentences, enable_chinese_typo, kaomoji_mapping)
+    return _apply_post_processing_and_limits(split_sentences, kaomoji_mapping)
 
 
 async def process_llm_response_segments_async(
     text: str,
     enable_splitter: bool = True,
-    enable_chinese_typo: bool = True,
 ) -> list[ProcessedResponseSegment]:
-    """异步处理回复文本，支持使用 LLM 按语义断句，失败时回退规则断句。"""
-    if global_config.response_splitter.mode != "llm":
-        return await asyncio.to_thread(process_llm_response_segments, text, enable_splitter, enable_chinese_typo)
-
-    if (
-        not global_config.response_post_process.enable_response_post_process
-        or not global_config.response_splitter.enable
-        or not enable_splitter
-    ):
-        return await asyncio.to_thread(process_llm_response_segments, text, enable_splitter, enable_chinese_typo)
-
-    cleaned_text, _mapping, early_return = _prepare_response_text(text, protect_kaomoji_tokens=False)
-    if early_return is not None:
-        return early_return
-
-    try:
-        split_sentences = await split_text_with_llm(cleaned_text)
-    except Exception as exc:
-        logger.warning(f"LLM 断句失败，回退规则断句：{exc}")
-        return await asyncio.to_thread(process_llm_response_segments, text, enable_splitter, enable_chinese_typo)
-
-    # 数据首次加载和错别字计算交给线程执行，避免占住聊天事件循环。
-    return await asyncio.to_thread(_apply_post_processing_and_limits, split_sentences, enable_chinese_typo, {})
+    """在后台线程中按规则处理并切分回复文本。"""
+    return await asyncio.to_thread(process_llm_response_segments, text, enable_splitter)
 
 
-def process_llm_response(text: str, enable_splitter: bool = True, enable_chinese_typo: bool = True) -> list[str]:
+def process_llm_response(text: str, enable_splitter: bool = True) -> list[str]:
     """处理回复文本，并返回兼容旧调用链的纯文本列表。"""
 
     return [
@@ -779,7 +720,6 @@ def process_llm_response(text: str, enable_splitter: bool = True, enable_chinese
         for segment in process_llm_response_segments(
             text,
             enable_splitter=enable_splitter,
-            enable_chinese_typo=enable_chinese_typo,
         )
     ]
 
@@ -950,74 +890,3 @@ def translate_timestamp_to_human_readable(timestamp: float, mode: str = "normal"
     else:  # mode = "lite" or unknown
         # 只返回时分秒格式
         return time.strftime("%H:%M:%S", time.localtime(timestamp))
-
-
-def get_chat_type_and_target_info(chat_id: str) -> Tuple[bool, Optional["ChatTargetInfo"]]:
-    """
-    获取聊天类型（是否群聊）和私聊对象信息。
-
-    Args:
-        chat_id: 聊天流ID
-
-    Returns:
-        Tuple[bool, Optional[Dict]]:
-            - bool: 是否为群聊 (True 是群聊, False 是私聊或未知)
-            - Optional[Dict]: 如果是私聊，包含对方信息的字典；否则为 None。
-            字典包含: platform, user_id, user_nickname, person_id, person_name
-    """
-    is_group_chat = False  # Default to private/unknown
-    chat_target_info = None
-
-    try:
-        if chat_stream := _chat_manager.get_session_by_session_id(chat_id):
-            if chat_stream.is_group_session:
-                is_group_chat = True
-                chat_target_info = None  # Explicitly None for group chat
-            elif chat_stream.user_id:  # It's a private chat
-                is_group_chat = False
-                platform: str = chat_stream.platform
-                user_id: str = chat_stream.user_id
-
-                # Try to get nickname from context
-                user_nickname = None
-                if (
-                    chat_stream.context
-                    and chat_stream.context.message
-                    and chat_stream.context.message.message_info.user_info
-                ):
-                    user_nickname = chat_stream.context.message.message_info.user_info.user_nickname
-
-                from src.common.data_models.chat_target_info_data_model import ChatTargetInfo  # 解决循环导入问题
-
-                # Initialize target_info with basic info
-                target_info = ChatTargetInfo(
-                    platform=platform,
-                    user_id=user_id,
-                    session_nickname=user_nickname or "",
-                    person_id=None,
-                    person_name=None,
-                )
-
-                # Try to fetch person info
-                try:
-                    person = Person(platform=platform, user_id=user_id)
-                    if not person.is_known:
-                        logger.warning(f"用户 {user_nickname} 尚未认识")
-                        # 如果用户尚未认识，则返回False和None
-                        return False, None
-                    target_info.is_known = True
-                    if person.person_id:
-                        target_info.person_id = person.person_id
-                        target_info.person_name = person.person_name
-                except Exception as person_e:
-                    logger.warning(
-                        f"获取 person_id 或 person_name 时出错 for {platform}:{user_id} in utils: {person_e}"
-                    )
-
-                chat_target_info = target_info
-        else:
-            logger.warning(f"无法获取 chat_stream for {chat_id} in utils")
-    except Exception as e:
-        logger.error(f"获取聊天类型和目标信息时出错 for {chat_id}: {e}", exc_info=True)
-
-    return is_group_chat, chat_target_info

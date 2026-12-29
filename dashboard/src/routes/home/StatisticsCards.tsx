@@ -617,38 +617,70 @@ export function ModelDetailsCard() {
     <StatisticsCardFrame title={t('home.charts.modelDetails')} icon={Timer} state={state}>
       {({ model_stats: modelStats }) => (
         <ScrollArea className="h-full min-h-[240px] pr-3">
-          <div className="space-y-2">
-            {modelStats.map((stat) => (
-              <div key={stat.model_name} className="rounded-md border p-3 text-xs">
-                <div className="mb-2 truncate text-sm font-semibold">{stat.model_name}</div>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
-                  <span>
-                    {t('home.charts.requestCount')}:{' '}
-                    <strong>{formatNumber(stat.request_count, locale)}</strong>
-                  </span>
-                  <span>
-                    {t('home.stats.inputTokens')}:{' '}
-                    <strong>{formatNumber(stat.input_tokens, locale)}</strong>
-                  </span>
-                  <span>
-                    {t('home.stats.outputTokens')}:{' '}
-                    <strong>{formatNumber(stat.output_tokens, locale)}</strong>
-                  </span>
-                  <span>
-                    {t('home.cache.hitRate')}:{' '}
-                    <strong>{formatCacheRate(stat.cache_hit_rate)}</strong>
-                  </span>
-                  <span>
-                    {t('home.charts.costLabel')}: <strong>¥{stat.total_cost.toFixed(2)}</strong>
-                  </span>
-                  <span>
-                    {t('home.charts.avgTime')}:{' '}
-                    <strong>{stat.avg_response_time.toFixed(2)}s</strong>
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+          {modelStats.length === 0 ? (
+            <div className="text-muted-foreground flex h-40 items-center justify-center text-sm">
+              {t('home.stats.noData')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+              {modelStats.map((stat) => {
+                const latencyTone =
+                  stat.avg_response_time >= 5
+                    ? 'text-destructive'
+                    : stat.avg_response_time >= 2.5
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                return (
+                  <div
+                    key={stat.model_name}
+                    className="bg-muted/20 hover:bg-muted/35 rounded-md border p-3 text-xs transition-colors"
+                  >
+                    <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                      <span className="truncate text-sm font-semibold" title={stat.model_name}>
+                        {stat.model_name}
+                      </span>
+                      <span
+                        className={`shrink-0 font-mono text-sm font-bold tabular-nums ${latencyTone}`}
+                        title={t('home.charts.avgTime')}
+                      >
+                        {stat.avg_response_time.toFixed(2)}s
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 tabular-nums">
+                      <span className="text-muted-foreground">
+                        {t('home.charts.requestCount')}{' '}
+                        <strong className="text-foreground">
+                          {formatNumber(stat.request_count, locale)}
+                        </strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        {t('home.charts.costLabel')}{' '}
+                        <strong className="text-foreground">¥{stat.total_cost.toFixed(2)}</strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        {t('home.stats.inputTokens')}{' '}
+                        <strong className="text-foreground">
+                          {formatNumber(stat.input_tokens, locale)}
+                        </strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        {t('home.stats.outputTokens')}{' '}
+                        <strong className="text-foreground">
+                          {formatNumber(stat.output_tokens, locale)}
+                        </strong>
+                      </span>
+                      <span className="text-muted-foreground col-span-2">
+                        {t('home.cache.hitRate')}{' '}
+                        <strong className="text-foreground">
+                          {formatCacheRate(stat.cache_hit_rate)}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </ScrollArea>
       )}
     </StatisticsCardFrame>

@@ -26,7 +26,6 @@ from src.config.config import global_config
 from src.maisaka.context.history import build_session_message_visible_text
 from src.maisaka.context.message_id_alias import to_display_message_id
 from src.maisaka.context.messages import SessionBackedMessage
-from src.maisaka.focus import focus_mode_manager
 from src.maisaka.monitor.events import emit_turn_decision
 from src.maisaka.visual.chat_history_refresher import (
     _has_pending_image_component,
@@ -55,10 +54,8 @@ JEV_IMAGE_RECOGNITION_POLL_INTERVAL_SECONDS = 0.25
 
 
 def _unified_retro_enabled(runtime: MaisakaHeartFlowChatting) -> bool:
-    return bool(global_config.experimental.unified_retro_replyer) and not focus_mode_manager.is_enabled_for_session(
-        runtime.session_id,
-        is_group_chat=runtime.chat_stream.is_group_session,
-    )
+    del runtime
+    return bool(global_config.experimental.unified_retro_replyer)
 
 
 def _has_pending_emoji_component(components: list[object]) -> bool:
@@ -228,7 +225,7 @@ def _read_image_component_bytes(component: ImageComponent) -> bytes:
     try:
         from src.common.database.database import get_db_session
         from src.common.database.database_model import Images, ImageType
-        from src.common.utils.path_utils import resolve_stored_image_path
+        from src.common.utils.image_path import resolve_stored_image_path
 
         with get_db_session(auto_commit=False) as session:
             statement = select(Images).filter_by(image_hash=image_hash, image_type=ImageType.IMAGE).limit(1)
@@ -696,7 +693,6 @@ async def reply_from_decision(
                 append=False,
             )
         reply_kwargs = {
-            "use_supplement": False,
             "extra_info": "\n\n".join(item for item in memory if item.strip()),
             "context_message_ids": decision.context_message_ids,
         }
@@ -735,7 +731,7 @@ def _build_planner_decision_hint(decision: TurnDecision) -> str:
     lines.append(
         "- 执行要求: 请先判断当前对话与图片是否缺少必要事实、外部出处或更早上下文；"
         "如需核查，按需调用工具（如 web_search、web_fetch、reverse_image_search、query_chat_history、"
-        "query_memory、query_person_profile 或可用 MCP 工具），拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
+        "query_memory、query_person_profile 等可用工具），拿到足以支撑接话的有效线索后应尽快调用 reply() 收口，"
         "不要在已有有效结果时反复换词重搜（仅在前次结果为空、明显跑偏或缺少关键细节时才追加检索）。"
         "若当前信息已足够直接接话，直接调用 reply() 即可；若核查后判断不适合发言可直接调用 stop()。"
         "调用 reply() 时系统会自动把你查到的工具结果转交回复器，reply_reference 仅可补充简短客观事实或留空，"

@@ -70,13 +70,9 @@ from src.maisaka.context.usage import (
 from src.maisaka.display.prompt_cli_renderer import PromptCLIVisualizer
 from src.maisaka.context.compaction import ContextSummaryMessage, PlannerRequestSnapshot
 from src.maisaka.context.post_processor import MIN_RETAINED_CHAT_MESSAGES
-from src.maisaka.focus import focus_mode_manager
 from src.maisaka.visual.message_limiter import limit_latest_images_in_messages
 from src.maisaka.visual.deferred_images import defer_context_image_encoding
-from src.maisaka.context.emoji_candidates import EmojiCandidateMessage
 from src.maisaka.visual.mode_utils import resolve_enable_visual_planner
-
-from .attention_drift import build_attention_drift_prompt_block
 
 REQUEST_TYPE_BY_REQUEST_KIND = {
     "emotion": "emoji.selector",
@@ -89,19 +85,11 @@ PROMPT_PREVIEW_CATEGORY_BY_REQUEST_KIND = {
     "sub_agent": "sub_agent",
 }
 CONTEXT_SELECTION_CACHE_STABILITY_RATIO = 2.0
-FOCUS_PLANNER_FINAL_USER_REMINDER_TEMPLATE = (
-    "你需要输出对{bot_name}发言的分析，视情况输出文本内容的分析，思考是否进行工具调用"
-)
 PLANNER_FINAL_USER_REMINDER = (
     "请你进行分析，是不调用工具，进行思考和等待\n"
     "还是使用工具搜集处理信息或使用reply回复；若已通过工具拿到足以支撑接话的有效线索，直接调用reply收口，不要反复换词重搜；"
     "若群友提出“你记错了/忘掉这件事”，先结合上下文语气判断是否明显在开玩笑起哄——明显玩梗不要改删记忆，认真纠错或要求遗忘时先查记忆编号再调用manage_memory，实在难辨时涉及隐私或明确点名要求可配合处理或顺口确认"
 )
-PASSIVE_PLANNER_FINAL_USER_REMINDERS = {
-    "zh-CN": "需要信息或操作时调用工具；决定发言时直接输出指导正文，不附带工具调用；不发言用 stop，需要稍后判断用 wait。",
-    "en-US": "Use tools for information or actions. To speak, output guidance without tool calls. Use stop to stay silent, or wait to reconsider later.",
-    "ja-JP": "情報や操作が必要ならツールを使い、発言する場合はツール呼び出しを伴わない指針本文を出力してください。発言しない場合は stop、後で再判断する場合は wait を使ってください。",
-}
 
 
 @dataclass(slots=True)
@@ -585,10 +573,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                             "type": "boolean",
                             "description": "本次回复是否允许按全局配置进行文本拆分。",
                         },
-                        "enable_chinese_typo": {
-                            "type": "boolean",
-                            "description": "本次回复是否允许按全局配置注入中文错别字。",
-                        },
                     },
                     required=[
                         "response",
@@ -597,7 +581,6 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                         "reply_tool_args",
                         "skip_post_process",
                         "enable_splitter",
-                        "enable_chinese_typo",
                     ],
                 ),
                 default_timeout_ms=6000,
@@ -639,7 +622,6 @@ class MaisakaChatLoopService:
         self._prompt_load_lock = asyncio.Lock()
         self._llm_chat_clients: dict[str, LLMServiceClient] = {}
         self.planner_request_snapshot: PlannerRequestSnapshot | None = None
-        self.passive_replyer_override: Optional[bool] = None
 
     @property
     def behavior_style_prompt(self) -> str:
@@ -750,36 +732,19 @@ class MaisakaChatLoopService:
             bot_nickname_notice: 普通聊天模板中紧跟在名字之后的平台昵称说明；其他模板不使用。
         """
 
-        system_prompt = load_prompt(
+        return load_prompt(
             self._get_chat_prompt_name(),
             **self.build_prompt_template_context(tools_section, bot_nickname_notice),
         )
-        # 每轮读取实验开关，普通与专注模式共用同一份本地化风格指令。
-        if attention_drift := build_attention_drift_prompt_block(self._is_group_chat):
-            system_prompt += f"\n\n{attention_drift}"
-        return system_prompt
 
     def _build_planner_final_user_reminder(self) -> str:
         """构造每轮 Planner 请求末尾的一次性 user 提醒。"""
 
-        prompt_name = self._get_chat_prompt_name()
-        if prompt_name == "maisaka_chat_passive":
-            return PASSIVE_PLANNER_FINAL_USER_REMINDERS.get(get_locale(), PASSIVE_PLANNER_FINAL_USER_REMINDERS["zh-CN"])
-        if prompt_name == "maisaka_chat":
-            return PLANNER_FINAL_USER_REMINDER
-        return FOCUS_PLANNER_FINAL_USER_REMINDER_TEMPLATE.format(bot_name=global_config.bot.nickname.strip())
+        return PLANNER_FINAL_USER_REMINDER
 
     def _get_chat_prompt_name(self) -> str:
         """选择当前聊天使用的 Planner 模板。"""
 
-        if focus_mode_manager.is_enabled_for_session(self._session_id, is_group_chat=self._is_group_chat):
-            return "maisaka_chat_focus"
-        passive_replyer = (
-            self.passive_replyer_override if self.passive_replyer_override is not None
-            else global_config.experimental.passive_replyer
-        )
-        if passive_replyer:
-            return "maisaka_chat_passive"
         return "maisaka_chat"
 
     def _build_bot_alias_notice(self) -> str:
@@ -808,9 +773,8 @@ class MaisakaChatLoopService:
             "behavior_style": self.behavior_style_prompt,
             "file_tools_section": tools_section,
             "group_chat_attention_block": self._build_group_chat_attention_block(),
-            "planner_idle_focus_rule": self._build_planner_idle_focus_rule(),
             "query_memory_rule": self._build_query_memory_rule(),
-            "subagent_rule": self._build_subagent_rule(),
+            "subagent_rule": "",
         }
 
     @staticmethod
@@ -859,17 +823,6 @@ class MaisakaChatLoopService:
 
         return texts.get(get_locale(), texts["zh-CN"])
 
-    def _build_planner_idle_focus_rule(self) -> str:
-        """构造 Focus 模式下空闲等待动作提示。"""
-
-        return self._localized_text(
-            {
-                "en-US": "Consider all chats in the shared context. Every tool requires its target session_id. Use wait only to pause the entire group; otherwise finish this thought when no action is needed.",
-                "ja-JP": "共有コンテキスト内の全チャットを判断してください。すべてのツールに対象の session_id が必要です。wait はグループ全体を待機させる場合だけ使い、行動が不要なら思考を終了してください。",
-                "zh-CN": "结合共享上下文中的所有聊天判断，每个工具填写目标 session_id；只有需要整个组暂停等待时才使用 wait，没有需要执行的动作时结束本轮思考。",
-            }
-        )
-
     def _build_query_memory_rule(self) -> str:
         """按当前聊天类型构造记忆检索提示。"""
 
@@ -889,28 +842,6 @@ class MaisakaChatLoopService:
                 "zh-CN": "- query_memory()：当对方提到“之前”“上次”“最近”“还记得吗”“我喜欢”“我说过”等信号，或回复依赖长期偏好、先前承诺、共同经历、人物长期信息时，可以更积极检索。",
             }
         )
-
-    def _build_subagent_rule(self) -> str:
-        """开启子代理时说明何时该把任务交给 subagent；未开启时为空，不占提示词。"""
-
-        if not global_config.capabilities.planner_subagent:
-            return ""
-        rule = self._localized_text(
-            {
-                "en-US": "- subagent(): When something needs looking up before you can answer or judge it (reading docs, searching the web, checking version or plugin information, finding images, verifying a claim, and so on), prefer handing it to a sub-agent: state clearly what to find out and grant it the tools it may need. It only hands you its conclusion. Call a tool directly only for things that take a single step.",
-                "ja-JP": "- subagent()：答えたり判断したりする前に調べものが必要なこと（ドキュメントの確認、ウェブ検索、バージョンやプラグイン情報の確認、画像探し、ある主張の検証など）は、サブエージェントに任せることを優先してください。何を調べるかを明確に書き、使えそうなツールを許可します。サブエージェントは結論だけをあなたに渡します。一手で済むことだけ、該当するツールを直接呼び出してください。",
-                "zh-CN": "- subagent()：遇到需要查资料才能回答或判断的事（查文档、搜网页、查版本或插件信息、找图、核实某个说法等），优先交给子代理：写清楚要查什么，把用得上的工具授权给它；它查完只把结论交给你。只有一步就能完成的事才直接调用对应工具。",
-            }
-        )
-        if global_config.capabilities.advanced_sub_agent:
-            rule += self._localized_text(
-                {
-                    "en-US": " The sub-agent runs in the background: after dispatching it you do not need to wait and can keep chatting; its conclusion will be sent back to you later.",
-                    "ja-JP": "サブエージェントはバックグラウンドで動作します。依頼したあとは待つ必要はなく、会話を続けてかまいません。結論は後であなたに返されます。",
-                    "zh-CN": "子代理在后台运行，派发后不用等它，可以继续聊天，结论稍后会送回给你。",
-                }
-            )
-        return f"\n{rule}"
 
     def _build_current_chat_attention_tail_message(self) -> str:
         """构建追加到请求末尾的当前聊天专属注意事项。"""
@@ -1115,9 +1046,6 @@ class MaisakaChatLoopService:
             items = limit_latest_images_in_messages(
                 items,
                 max_image_num=global_config.visual.max_image_num,
-                preserved_item_ids={
-                    msg.item.meta.item_id for msg in selected_history if isinstance(msg, EmojiCandidateMessage)
-                },
             )
         return items, history_item_count
 
@@ -1158,10 +1086,6 @@ class MaisakaChatLoopService:
         """
 
         enable_visual_message = self._resolve_enable_visual_message(request_kind)
-        # 拼图仅在调用工具时追加；不因后续图片增加而替换历史图片、破坏 KV 缓存前缀。
-        preserved_image_item_ids = {
-            message.item.meta.item_id for message in chat_history if isinstance(message, EmojiCandidateMessage)
-        }
         selected_history, selection_reason = self.select_llm_context_messages(
             chat_history,
             request_kind=request_kind,
@@ -1186,7 +1110,6 @@ class MaisakaChatLoopService:
             built_messages = limit_latest_images_in_messages(
                 built_messages,
                 max_image_num=global_config.visual.max_image_num,
-                preserved_item_ids=preserved_image_item_ids,
             )
 
         def context_factory(_client: BaseClient) -> List[ContextItem]:
@@ -1288,36 +1211,18 @@ class MaisakaChatLoopService:
         prompt_html_uri: str | None = None
 
         llm_started_at = time.perf_counter()
-        external_planner = (
-            request_kind == "planner"
-            and global_config.agent.planner_enabled
-            and self._session_id in global_config.agent.planner_sessions
+        llm_chat = self._get_llm_chat_client(request_kind)
+        generation_result = await llm_chat.generate_response_with_context(
+            context_factory=context_factory,
+            options=LLMGenerationOptions(
+                tool_options=all_tools if all_tools else None,
+                response_format=response_format,
+                interrupt_flag=self._interrupt_flag,
+                force_stream_mode=request_kind == "planner" and global_config.chat.reply_timing.planner_message_steering,
+            ),
         )
-        if external_planner:
-            from src.agent.planner import ACPPlannerSnapshot, generate_planner_response
-
-            external_snapshot = await asyncio.to_thread(ACPPlannerSnapshot(
-                global_config.agent.model_copy(deep=True), list(built_messages),
-                [item.meta.item_id for item in built_messages[1:history_item_count + 1]],
-            ).detached_snapshot)
-            generation_result = await generate_planner_response(
-                external_snapshot.config, self._session_id, built_messages, all_tools,
-                history_item_ids=external_snapshot.history_item_ids,
-            )
-        else:
-            llm_chat = self._get_llm_chat_client(request_kind)
-            generation_result = await llm_chat.generate_response_with_context(
-                context_factory=context_factory,
-                options=LLMGenerationOptions(
-                    tool_options=all_tools if all_tools else None,
-                    response_format=response_format,
-                    interrupt_flag=self._interrupt_flag,
-                    force_stream_mode=request_kind == "planner" and global_config.chat.reply_timing.planner_message_steering,
-                ),
-            )
         if request_kind == "planner":
             self.planner_request_snapshot = (
-                PlannerRequestSnapshot(external_snapshot, tuple(selected_history)) if external_planner else
                 PlannerRequestSnapshot(generation_result.request_snapshot, tuple(selected_history))
                 if generation_result.request_snapshot is not None else None
             )

@@ -20,6 +20,7 @@ def _build_runtime_stub() -> MaisakaHeartFlowChatting:
     runtime._wait_timeout_task = None
     runtime._proactive_trigger_message = None
     runtime._proactive_logical_turn_id = None
+    runtime._pending_planner_target_message = None
     runtime._internal_turn_queue = asyncio.Queue()
     runtime._mark_message_turn_unscheduled = lambda: None
     runtime._cancel_deferred_message_turn_task = lambda: None

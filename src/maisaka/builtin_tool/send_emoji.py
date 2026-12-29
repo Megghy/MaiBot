@@ -12,10 +12,10 @@ from PIL import ImageDraw, ImageFont
 from pydantic import BaseModel
 from pydantic import Field as PydanticField
 
-from src.cli.maisaka_cli_sender import CLI_PLATFORM_NAME
 from src.common.data_models.image_data_model import MaiEmoji
 from src.common.data_models.message_component_data_model import ImageComponent, MessageSequence, TextComponent
 from src.common.logger import get_logger
+from src.common.prompt_i18n import load_prompt
 from src.config.config import config_manager, global_config
 from src.core.tooling import ToolExecutionContext, ToolExecutionResult, ToolInvocation, ToolSpec
 from src.emoji_system.emoji_manager import _is_vlm_task_configured, emoji_manager
@@ -27,7 +27,6 @@ from src.maisaka.context.messages import (
     ReferenceMessageType,
     InternalContextMessage,
 )
-from src.prompt.prompt_manager import prompt_manager
 
 from .context import BuiltinToolRuntimeContext
 
@@ -309,13 +308,6 @@ def _resolve_emoji_selector_model_task_name() -> str:
     """根据 planner 模型视觉能力选择表情选择子代理的模型任务。"""
 
     model_config = config_manager.get_model_config()
-    emoji_task_config = getattr(model_config.model_task_config, "emoji", None)
-    emoji_models = [
-        model_name for model_name in getattr(emoji_task_config, "model_list", []) if str(model_name).strip()
-    ]
-    if emoji_models:
-        return "emoji"
-
     planner_models = [
         model_name for model_name in model_config.model_task_config.planner.model_list if str(model_name).strip()
     ]
@@ -334,7 +326,7 @@ def _is_missing_visual_model_error(exc: Exception) -> bool:
     return _EMOJI_VLM_NOT_CONFIGURED_MESSAGE in error_text or "未找到名为 '' 的模型" in error_text
 
 
-async def _render_emoji_selection_system_prompt(
+def _render_emoji_selection_system_prompt(
     *,
     emoji_count: int,
     grid_rows: int,
@@ -342,11 +334,12 @@ async def _render_emoji_selection_system_prompt(
 ) -> str:
     """渲染表情包选择子代理的系统提示词。"""
 
-    prompt_template = prompt_manager.get_prompt("emoji_selection")
-    prompt_template.add_context("emoji_count", str(emoji_count))
-    prompt_template.add_context("grid_rows", str(grid_rows))
-    prompt_template.add_context("grid_columns", str(grid_columns))
-    return await prompt_manager.render_prompt(prompt_template)
+    return load_prompt(
+        "emoji_selection",
+        emoji_count=emoji_count,
+        grid_rows=grid_rows,
+        grid_columns=grid_columns,
+    )
 
 
 async def _select_emoji_with_sub_agent(
@@ -369,7 +362,7 @@ async def _select_emoji_with_sub_agent(
     candidate_message = await _build_emoji_candidate_message(sampled_emojis)
     grid_rows, grid_columns = _calculate_grid_shape(len(sampled_emojis))
 
-    system_prompt = await _render_emoji_selection_system_prompt(
+    system_prompt = _render_emoji_selection_system_prompt(
         emoji_count=len(sampled_emojis),
         grid_rows=grid_rows,
         grid_columns=grid_columns,
@@ -529,11 +522,6 @@ async def handle_tool(
             f"描述={send_result.description!r} 情绪标签={send_result.emotions} "
             f"命中情绪={send_result.matched_emotion!r}"
         )
-        if tool_ctx.runtime.chat_stream.platform == CLI_PLATFORM_NAME:
-            tool_ctx.append_sent_emoji_to_chat_history(
-                emoji_base64=send_result.emoji_base64,
-                success_message=_EMOJI_SUCCESS_MESSAGE,
-            )
         structured_result["success"] = True
         return tool_ctx.build_success_result(
             invocation.tool_name,

@@ -41,7 +41,7 @@ UNIFIED_VISIBLE_TOOL_NAMES = frozenset(
         "tool_search",
     }
 )
-UNIFIED_EXCLUDED_TOOL_NAMES = frozenset({"reply", "wait", "stop", "show_emoji_list", "send_emoji"})
+UNIFIED_EXCLUDED_TOOL_NAMES = frozenset({"reply", "wait", "stop", "send_emoji"})
 
 _TUNED_DESCRIPTIONS = {
     SKIP_REPLY_TOOL_NAME: "放弃本次发言并保持沉默。仅用于：群友在互相聊天/明显接另一位群友的话头、刷屏复读队形、或实在没顺嘴可接的话。要发言时不要调用，直接输出文本。",

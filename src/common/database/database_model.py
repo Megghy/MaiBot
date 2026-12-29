@@ -13,16 +13,6 @@ class ImageType(str, Enum):
     IMAGE = "image"
 
 
-class ModifiedBy(str, Enum):
-    AI = "AI"
-    USER = "USER"
-
-
-class JargonCreatedBy(str, Enum):
-    AI = "AI"
-    MANUAL = "MANUAL"
-
-
 class Messages(SQLModel, table=True):
     __tablename__ = "mai_messages"  # type: ignore
     __table_args__ = (Index("ix_mai_messages_platform_message_id", "platform", "message_id"),)
@@ -277,29 +267,6 @@ class StatisticsModelHourly(SQLModel, table=True):
     time_cost_sq_sum: float = Field(default=0.0)
 
 
-class HighFrequencyTerm(SQLModel, table=True):
-    """高频词/词组词库。"""
-
-    __tablename__ = "high_frequency_terms"  # type: ignore
-    __table_args__ = (
-        UniqueConstraint("chat_id", "term", name="uq_high_frequency_terms_chat_term"),
-        Index("ix_high_frequency_terms_chat_id", "chat_id"),
-        Index("ix_high_frequency_terms_chat_rank", "chat_id", "rank"),
-        Index("ix_high_frequency_terms_updated_at", "updated_at"),
-    )
-
-    id: Optional[int] = Field(default=None, primary_key=True)
-    chat_id: str = Field(max_length=255)
-    term: str = Field(sa_column=Column(Text, nullable=False))
-    rank: int = Field(default=0)
-    occurrence_count: int = Field(default=0)
-    message_count: int = Field(default=0)
-    frequency: float = Field(default=0.0)
-    message_frequency: float = Field(default=0.0)
-    created_at: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime, nullable=False))
-    updated_at: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime, nullable=False))
-
-
 class OnlineTime(SQLModel, table=True):
     """
     用于存储在线时长记录的模型。
@@ -313,74 +280,6 @@ class OnlineTime(SQLModel, table=True):
     duration_minutes: int = Field()  # 时长，单位秒
     start_timestamp: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime))  # 上线时间
     end_timestamp: datetime = Field(sa_column=Column(DateTime))  # 下线时间
-
-
-class Expression(SQLModel, table=True):
-    """用于存储表达方式的模型"""
-
-    __tablename__ = "expressions"  # type: ignore
-
-    id: Optional[int] = Field(default=None, primary_key=True)  # 自增主键
-
-    situation: str = Field(index=True, max_length=255)  # 情景
-    style: str = Field(index=True, max_length=255)  # 风格
-
-    # context: str  # 上下文
-    # up_content: str
-
-    content_list: str  # 内容列表，JSON格式存储
-    count: int = Field(default=0)  # 使用次数
-    last_active_time: datetime = Field(
-        default_factory=datetime.now, sa_column=Column(DateTime, index=True)
-    )  # 上次使用时间
-    create_time: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime))  # 创建时间
-    session_id: Optional[str] = Field(default=None, max_length=255, nullable=True)  # 会话ID，区分是否为全局表达方式
-
-    checked: bool = Field(default=False)  # 是否已经通过人工审核
-    modified_by: Optional[ModifiedBy] = Field(
-        default=None, sa_column=Column(SQLEnum(ModifiedBy), nullable=True)
-    )  # 最后修改者，标记用户或AI，为空表示暂无修改来源
-
-
-class Jargon(SQLModel, table=True):
-    """存黑话的模型"""
-
-    __tablename__ = "jargons"  # type: ignore
-
-    id: Optional[int] = Field(default=None, primary_key=True)  # 自增主键
-
-    content: str = Field(index=True, max_length=255)  # 黑话内容
-    evidence_messages: Optional[str] = Field(
-        default=None, sa_column=Column(Text, nullable=True)
-    )  # 黑话证据消息引用，格式为[[{"platform": "...", "message_id": "..."}]]
-
-    meaning: str = Field(sa_column=Column(Text, nullable=False))  # 黑话含义
-    session_id_dict: str = Field(
-        default=r"{}", sa_column=Column(Text, nullable=False)
-    )  # 会话ID列表，格式为{"session_id": session_count, ...}
-
-    count: int = Field(default=0)  # 使用次数
-    is_jargon: Optional[bool] = Field(default=False)  # 是否为黑话，False表示为无黑话
-    is_complete: bool = Field(default=False)  # 是否为已经完成全部推断（count > 100后不再推断）
-    is_global: bool = Field(default=False)  # 是否为全局黑话（独立于session_id_dict）
-    last_inference_count: int = Field(default=0)  # 上一次进行推断时的count值，用于判断是否需要重新推断
-    created_by: JargonCreatedBy = Field(
-        default=JargonCreatedBy.AI,
-        sa_column=Column(String(6), nullable=False),
-    )  # 创建来源，AI 表示自动学习，MANUAL 表示手动创建
-    created_timestamp: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime, index=True))
-    updated_timestamp: datetime = Field(default_factory=datetime.now, sa_column=Column(DateTime, index=True))
-
-
-class BinaryData(SQLModel, table=True):
-    """存储二进制数据的模型"""
-
-    __tablename__ = "binary_data"  # type: ignore
-
-    id: Optional[int] = Field(default=None, primary_key=True)  # 自增主键
-
-    data_hash: str = Field(index=True, max_length=255)  # 数据哈希，使用sha256哈希值，亦作为数据唯一ID
-    full_path: str = Field(max_length=1024)  # 文件的完整路径 (包括文件名)
 
 
 class PersonInfo(SQLModel, table=True):

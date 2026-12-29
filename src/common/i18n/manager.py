@@ -10,11 +10,17 @@ import os
 import threading
 
 from .exceptions import I18nError, InvalidLocaleError
-from .formatting import select_plural_category
 from .loaders import format_template
 from .loaders import DEFAULT_LOCALE, TranslationValue, get_locales_root, load_locale_catalog, normalize_locale
 
 logger = logging.getLogger("maibot.i18n")
+
+
+def _select_plural_category(locale: str, count: int | float) -> str:
+    normalized = locale.split("-")[0].lower()
+    if normalized in {"zh", "ja", "ko"}:
+        return "other"
+    return "one" if count == 1 else "other"
 
 
 class I18nManager:
@@ -87,7 +93,7 @@ class I18nManager:
             return self.t(key, locale=translation_locale, count=count, **kwargs)
 
         try:
-            plural_category = select_plural_category(translation_locale, count)
+            plural_category = _select_plural_category(translation_locale, count)
         except Exception as exc:
             logger.warning(f"为 key '{key}' 选择 plural category 失败: {exc}，已回退到 other")
             plural_category = "other"

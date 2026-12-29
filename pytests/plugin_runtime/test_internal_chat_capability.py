@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.chat.message_receive.bot import chat_bot
-from src.core.local_operator import has_command_permission, has_plugin_management_permission
+from src.core.local_operator import has_command_permission
 from src.plugin_runtime.capabilities import internal_chat
 from src.plugin_runtime.host.authorization import AuthorizationManager
 from src.plugin_runtime.host.capability_service import CapabilityService
@@ -101,10 +101,6 @@ def test_plugin_relayed_messages_never_get_protected_permissions():
     assert has_command_permission("core.clear", "internal", "owner", "s1", operators, rules, local_operator=False)
     assert not has_command_permission(
         "core.clear", "internal", "owner", "s1", operators, rules, local_operator=False, relayed_by_plugin=True
-    )
-    assert has_plugin_management_permission("internal", "owner", operators, local_operator=False)
-    assert not has_plugin_management_permission(
-        "internal", "owner", operators, local_operator=False, relayed_by_plugin=True
     )
 
 

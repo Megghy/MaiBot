@@ -18,9 +18,7 @@ export interface MenuItem {
   literalLabel?: boolean
   path: string
   external?: boolean
-  searchDescription?: string
-  tourId?: string
-  featureFlag?: 'agent' | 'computer' | 'files'
+  featureFlag?: 'files'
 }
 
 export interface MenuSection {

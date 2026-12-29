@@ -180,6 +180,7 @@ async def test_test_provider_connection_uses_query_api_key_for_gemini(
         calls=calls,
     )
     monkeypatch.setattr(model_routes.httpx, "AsyncClient", fake_client_class)
+    monkeypatch.setattr(model_routes, "validate_public_url", lambda url, **kwargs: url)
 
     result = await model_routes.test_provider_connection(
         base_url="https://generativelanguage.googleapis.com/v1beta",
@@ -216,6 +217,7 @@ async def test_test_provider_connection_uses_bearer_auth_for_openai_compatible(
         calls=calls,
     )
     monkeypatch.setattr(model_routes.httpx, "AsyncClient", fake_client_class)
+    monkeypatch.setattr(model_routes, "validate_public_url", lambda url, **kwargs: url)
 
     result = await model_routes.test_provider_connection(
         base_url="https://example.com/v1",
@@ -295,6 +297,7 @@ async def test_test_model_capability_requires_tool_call_and_keeps_visual_flag(
 [[models]]
 name = "vision-model"
 model_identifier = "vision-model-id"
+model_type = "llm"
 api_provider = "Fake"
 visual = true
 """.strip(),
@@ -351,6 +354,7 @@ async def test_test_model_capability_tests_embedding_task_model_via_embedding(
 [[models]]
 name = "embed-model"
 model_identifier = "embed-model-id"
+model_type = "embedding"
 api_provider = "Fake"
 
 [model_task_config.embedding]
@@ -404,7 +408,7 @@ async def test_test_model_capability_tests_visual_embedding_via_images(
     model_routes = load_model_routes(monkeypatch)
     (tmp_path / "model_config.toml").write_text(
         f'[[models]]\nname = "my-vector"\nmodel_identifier = "{model_identifier}"\n'
-        f'api_provider = "Fake"\n\n{image_task_config}',
+        f'model_type = "image_embedding"\napi_provider = "Fake"\n\n{image_task_config}',
         encoding="utf-8",
     )
     monkeypatch.setattr(model_routes, "CONFIG_DIR", str(tmp_path))
@@ -450,6 +454,7 @@ async def test_test_model_capability_keeps_chat_test_for_non_embedding_model(
 [[models]]
 name = "chat-model"
 model_identifier = "chat-model-id"
+model_type = "llm"
 api_provider = "Fake"
 
 [model_task_config.embedding]

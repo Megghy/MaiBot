@@ -7,7 +7,6 @@ import asyncio
 import json
 
 from src.common.data_models.llm_service_data_models import LLMResponseResult
-from src.agent.planner import ACPPlannerSnapshot, generate_planner_response
 from src.common.data_models.message_component_data_model import ReplyComponent
 from src.common.logger import get_logger
 from src.common.prompt_i18n import load_prompt
@@ -132,7 +131,7 @@ def message_text_for_compaction(message: LLMContextMessage) -> str:
 class PlannerRequestSnapshot:
     """实际成功的 Planner 请求及其已覆盖的历史对象，仅驻留内存。"""
 
-    request: ResponseRequest | ACPPlannerSnapshot
+    request: ResponseRequest
     history: Tuple[LLMContextMessage, ...]
 
 
@@ -179,8 +178,7 @@ def _build_compaction_request(
     previous_summary: ContextSummaryMessage | None,
     recent_messages: Sequence[LLMContextMessage],
     max_summary_chars: int,
-    source_context: str = "",
-) -> ResponseRequest | ACPPlannerSnapshot:
+) -> ResponseRequest:
     """在线程池构造完整请求，序列化大工具结果和复制图片不占事件循环。"""
     if not removed_messages:
         raise ValueError("没有可压缩的历史内容")
@@ -197,18 +195,14 @@ def _build_compaction_request(
             text = message_text_for_compaction(message)
             if text:
                 delta.append(text)
-    # 共享聊天携带来源资料并使用独立提示词，普通聊天不注入多会话规则。
-    prompt_name = "context_compaction_focus" if source_context else "context_compaction"
-    instruction = load_prompt(prompt_name, max_summary_chars=max_summary_chars)
+    instruction = load_prompt("context_compaction", max_summary_chars=max_summary_chars)
     tail_parts = [
         "<additional_conversation_data>", *delta, "</additional_conversation_data>",
     ]
-    if source_context:
-        tail_parts.extend(["<conversation_sources>", source_context, "</conversation_sources>"])
     tail = "\n".join([*tail_parts, instruction])
     request = planner_snapshot.request.detached_snapshot()
     request.context_items.append(ContextItemBuilder().set_role(RoleType.User).add_text_content(tail).build())
-    # 原生请求的工具定义、顺序和调用模式会影响前缀，全部继承 Planner；ACP 摘要不挂载工具。
+    # 原生请求的工具定义、顺序和调用模式会影响前缀，全部继承 Planner。
     # 压缩仅消费摘要文本，不进入宿主工具执行流程；含工具调用的响应会被拒收。
     return request
 
@@ -221,21 +215,15 @@ async def build_context_summary(
     recent_messages: Sequence[LLMContextMessage],
     session_id: str,
     max_summary_chars: int,
-    source_context: str = "",
 ) -> ContextSummaryMessage:
     """保留 Planner 的完整请求前缀，仅追加未覆盖资料和压缩指令。"""
     request = await asyncio.to_thread(
         _build_compaction_request, removed_messages, planner_snapshot=planner_snapshot,
         previous_summary=previous_summary, recent_messages=recent_messages,
-        max_summary_chars=max_summary_chars, source_context=source_context,
+        max_summary_chars=max_summary_chars,
     )
-    if isinstance(request, ACPPlannerSnapshot):
-        result = await generate_planner_response(
-            request.config, session_id, request.context_items, [], history_item_ids=request.history_item_ids,
-        )
-    else:
-        client = LLMServiceClient(task_name="planner", request_type="maisaka.context_compaction", session_id=session_id)
-        result = await client.generate_response_from_snapshot(request)
+    client = LLMServiceClient(task_name="planner", request_type="maisaka.context_compaction", session_id=session_id)
+    result = await client.generate_response_from_snapshot(request)
     try:
         await asyncio.to_thread(
             save_compaction_prompt_preview, request.context_items, result=result, session_id=session_id,

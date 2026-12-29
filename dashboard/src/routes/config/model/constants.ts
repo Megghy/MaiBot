@@ -34,19 +34,9 @@ export const TASK_CONFIGS = [
     description: '用于长期记忆总结、抽取和写回',
   },
   {
-    key: 'learner' as const,
-    title: '表达学习 (learner)',
-    description: '用于表达方式和黑话学习',
-  },
-  {
     key: 'fast_model' as const,
     title: '快速模型 (fast_model)',
     description: '用于表达方式选择、回复断句等快速任务',
-  },
-  {
-    key: 'emoji' as const,
-    title: '表情包选择 (emoji)',
-    description: '用于表情包发送',
   },
   {
     key: 'utils' as const,

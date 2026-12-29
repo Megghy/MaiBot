@@ -1,16 +1,16 @@
 /**
  * 任务配置卡片组件
  */
-import React from 'react'
-import { Info, X } from 'lucide-react'
+import React, { useMemo } from 'react'
+import { ChevronRight, Info, Sparkles, X } from 'lucide-react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { PageFrame } from '@/components/ui/surface'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { MultiSelect } from '@/components/ui/multi-select'
-import { StreamlineIcon } from '@/components/ui/streamline-icon'
 import {
   Select,
   SelectContent,
@@ -24,14 +24,18 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 
-import type { TaskConfig } from '../types'
+import { getModelThinkingBadge } from '../thinkingFormats'
+import type { ModelInfo, TaskConfig } from '../types'
 
 interface TaskConfigCardProps {
   title: string
   description: string
   taskConfig: TaskConfig
   modelNames: string[]
+  /** 可选完整模型列表，用于渲染思考档位/开关徽标 */
+  models?: ModelInfo[]
   onChange: (field: keyof TaskConfig, value: string[] | number | string) => void
   hideTemperature?: boolean
   hideMaxTokens?: boolean
@@ -48,17 +52,17 @@ interface TaskConfigCardProps {
 const selectionStrategyOptions = [
   {
     value: 'balance',
-    label: '负载均衡（balance）',
+    label: '负载均衡',
     description: '优先选择当前使用次数较少的模型，适合多个同类模型共同承担请求。',
   },
   {
     value: 'random',
-    label: '随机选择（random）',
+    label: '随机选择',
     description: '每次请求从模型列表中随机选择一个模型，适合简单分散请求。',
   },
   {
     value: 'sequential',
-    label: '按顺序优先（sequential）',
+    label: '按顺序优先',
     description: '优先使用模型列表中靠前的模型，前面的模型不可用时再尝试后面的模型。',
   },
 ]
@@ -72,6 +76,7 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
   description,
   taskConfig,
   modelNames,
+  models = [],
   onChange,
   hideTemperature = false,
   hideMaxTokens = false,
@@ -84,6 +89,10 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
   const timeoutInputId = React.useId()
   const selectedModels = taskConfig.model_list || []
   const selectedModel = selectedModels[0] ?? ''
+  const modelsByName = useMemo(
+    () => new Map(models.map((model) => [model.name, model])),
+    [models]
+  )
 
   const handleModelChange = (values: string[]) => {
     onChange('model_list', values)
@@ -92,13 +101,20 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
   return (
     <div className="@container shrink-0 space-y-3">
       <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
-        <h4 className="flex-none whitespace-nowrap text-base font-semibold sm:text-lg">{title}</h4>
-        <p className="min-w-0 text-xs leading-relaxed text-muted-foreground sm:flex-1 sm:truncate sm:text-right sm:text-sm">{description}</p>
+        <h4 className="flex-none text-base font-semibold whitespace-nowrap sm:text-lg">{title}</h4>
+        <p className="text-muted-foreground min-w-0 text-xs leading-relaxed sm:flex-1 sm:truncate sm:text-right sm:text-sm">
+          {description}
+        </p>
       </div>
 
-      <PageFrame className={`grid grid-cols-1 gap-x-4 gap-y-2 p-3 ${!hideSelectionStrategy ? '@[28rem]:grid-cols-[minmax(0,1fr)_13rem]' : ''}`} aria-label="模型">
+      <PageFrame
+        className={`grid grid-cols-1 gap-x-4 gap-y-2 p-3 ${!hideSelectionStrategy ? '@[28rem]:grid-cols-[minmax(0,1fr)_13rem]' : ''}`}
+        aria-label="模型"
+      >
         <div className="contents">
-          <h5 className="self-center text-sm font-semibold @[28rem]:col-start-1 @[28rem]:row-start-1">模型</h5>
+          <h5 className="self-center text-sm font-semibold @[28rem]:col-start-1 @[28rem]:row-start-1">
+            模型
+          </h5>
           {/* 模型选择策略 */}
           {!hideSelectionStrategy && (
             <div className="order-1 flex min-w-0 flex-col gap-2 @[28rem]:order-none @[28rem]:col-start-2 @[28rem]:row-span-2 @[28rem]:row-start-1 @[28rem]:grid @[28rem]:grid-rows-subgrid">
@@ -122,7 +138,7 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
                         <TooltipContent
                           side="right"
                           align="center"
-                          className="max-w-72 bg-background text-foreground border shadow-lg"
+                          className="bg-background text-foreground max-w-72 border shadow-lg"
                         >
                           {option.description}
                         </TooltipContent>
@@ -135,7 +151,10 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
           )}
         </div>
         {/* 模型列表 */}
-        <div className="min-w-0 space-y-2 @[28rem]:col-start-1 @[28rem]:row-start-2" data-tour={dataTour}>
+        <div
+          className="min-w-0 space-y-2 @[28rem]:col-start-1 @[28rem]:row-start-2"
+          data-tour={dataTour}
+        >
           {singleModel ? (
             <div className="flex min-w-0 items-center gap-2">
               <Select
@@ -158,7 +177,7 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
                   type="button"
                   size="icon"
                   variant="ghost"
-                  className="h-8 w-8 flex-none text-muted-foreground hover:text-destructive"
+                  className="text-muted-foreground hover:text-destructive h-8 w-8 flex-none"
                   aria-label="清除已选模型"
                   onClick={() => onChange('model_list', [])}
                 >
@@ -176,6 +195,64 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
               compact
             />
           )}
+          {/* 模型回退链与思考档位可视化条 */}
+          {!singleModel && selectedModels.length > 0 && (
+            <div
+              data-task-fallback-chain="true"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+            >
+              {selectedModels.map((modelName, index) => {
+                const model = modelsByName.get(modelName)
+                const thinkingBadge = getModelThinkingBadge(model?.extra_params)
+                const isPrimary = index === 0
+                return (
+                  <React.Fragment key={`${modelName}-${index}`}>
+                    {index > 0 && (
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="text-muted-foreground/60 h-3.5 w-3.5 shrink-0"
+                      />
+                    )}
+                    <div
+                      className={cn(
+                        'inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs',
+                        isPrimary
+                          ? 'border-primary/35 bg-primary/8 text-foreground'
+                          : 'border-border/80 bg-muted/40 text-muted-foreground'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums',
+                          isPrimary
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-muted-foreground/20 text-foreground'
+                        )}
+                      >
+                        {index + 1}
+                      </span>
+                      <span className="truncate font-medium">{modelName}</span>
+                      <span className="text-[10px] opacity-70">{isPrimary ? '主力' : '备选'}</span>
+                      {thinkingBadge && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'h-4 shrink-0 gap-0.5 px-1 py-0 text-[10px] font-normal',
+                            thinkingBadge.disabled
+                              ? 'text-muted-foreground'
+                              : 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                          )}
+                        >
+                          {!thinkingBadge.disabled && <Sparkles className="h-2.5 w-2.5" />}
+                          {thinkingBadge.label}
+                        </Badge>
+                      )}
+                    </div>
+                  </React.Fragment>
+                )
+              })}
+            </div>
+          )}
           {modelContent}
         </div>
       </PageFrame>
@@ -183,14 +260,20 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
       {/* 推理参数 */}
       {selectedModels.length > 0 && (
         <PageFrame aria-label="参数">
-          <div className="border-b bg-muted/40 px-3 py-2">
+          <div className="bg-muted/40 border-b px-3 py-2">
             <h5 className="text-sm font-semibold">参数</h5>
           </div>
           {/* 按配置区实际宽度排布，并共享标题、控件两行，避免说明图标撑高单列标题。 */}
-          <div className={`grid gap-3 p-3 ${hideTemperature && hideMaxTokens ? 'grid-cols-1' : 'grid-cols-2'} ${!hideTemperature && !hideMaxTokens ? '@[30rem]:grid-cols-3' : ''}`}>
+          <div
+            className={`grid gap-3 p-3 ${hideTemperature && hideMaxTokens ? 'grid-cols-1' : 'grid-cols-2'} ${!hideTemperature && !hideMaxTokens ? '@[30rem]:grid-cols-3' : ''}`}
+          >
             {!hideTemperature && (
-              <div className={`row-span-2 grid min-w-0 grid-rows-subgrid gap-2 ${!hideMaxTokens ? 'col-span-2 @[30rem]:col-span-1' : ''}`}>
-                <Label htmlFor={temperatureInputId} className="self-center whitespace-nowrap">温度</Label>
+              <div
+                className={`row-span-2 grid min-w-0 grid-rows-subgrid gap-2 ${!hideMaxTokens ? 'col-span-2 @[30rem]:col-span-1' : ''}`}
+              >
+                <Label htmlFor={temperatureInputId} className="self-center whitespace-nowrap">
+                  温度
+                </Label>
                 <Input
                   controlSize="sm"
                   id={temperatureInputId}
@@ -230,22 +313,20 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
                   min="1"
                   value={taskConfig.max_tokens ?? 4096}
                   onChange={(e) => onChange('max_tokens', parseInt(e.target.value))}
-                  className="min-w-0"
+                  className="min-w-0 tabular-nums"
                 />
               </div>
             )}
 
             <div className="row-span-2 grid min-w-0 grid-rows-subgrid gap-2">
               <div className="flex shrink-0 items-center gap-1.5">
-                <Label htmlFor={timeoutInputId} className="whitespace-nowrap">时间上限 (秒)</Label>
+                <Label htmlFor={timeoutInputId} className="whitespace-nowrap">
+                  时间上限 (秒)
+                </Label>
                 <TooltipProvider delayDuration={150}>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <StreamlineIcon
-                        name="information-circle-solid"
-                        fallback={Info}
-                        className="h-3.5 w-3.5 cursor-help text-muted-foreground"
-                      />
+                      <Info className="text-muted-foreground h-3.5 w-3.5 cursor-help" />
                     </TooltipTrigger>
                     <TooltipContent side="top" align="start" className="max-w-64">
                       到达此时间会取消本次模型调用，并尝试使用任务中的下一个模型。默认值：240 秒。
@@ -267,11 +348,10 @@ export const TaskConfigCard = React.memo(function TaskConfigCard({
                   }
                 }}
                 placeholder="240"
-                className="min-w-0"
+                className="min-w-0 tabular-nums"
               />
             </div>
           </div>
-
         </PageFrame>
       )}
     </div>

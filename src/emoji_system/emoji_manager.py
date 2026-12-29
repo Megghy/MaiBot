@@ -23,7 +23,7 @@ from src.common.utils.utils_image import ImageUtils
 from src.config.config import config_manager, global_config
 from src.plugin_runtime.hook_schema_utils import build_object_schema
 from src.plugin_runtime.host.hook_spec_registry import HookSpec, HookSpecRegistry
-from src.prompt.prompt_manager import prompt_manager
+from src.common.prompt_i18n import load_prompt
 from src.services.llm_service import LLMServiceClient
 
 logger = get_logger("emoji")
@@ -34,7 +34,6 @@ PROJECT_ROOT = get_instance_root()
 DATA_DIR = PROJECT_ROOT / "data"
 EmojiRegisterStatus = Literal["registered", "skipped", "failed"]
 EMOJI_DIR = DATA_DIR / "emoji"  # 表情包存储目录
-MAX_EMOJI_FOR_PROMPT = 20  # 最大允许的表情包描述数量于图片替换的 prompt 中
 BYTES_PER_MIB = 1024 * 1024
 
 
@@ -215,11 +214,6 @@ def _is_available_emoji_record(record: Images) -> bool:
 
     record_path = resolve_stored_image_path(record.full_path)
     return record_path.exists() and record_path.is_file()
-
-
-def _is_known_emoji_maintenance_record(record: Images) -> bool:
-    """判断维护扫描是否应把数据库记录对应文件视为已处理。"""
-    return record.is_registered or record.is_banned or record.vlm_processed
 
 
 def _resolve_existing_emoji_path(raw_path: str | Path | None) -> Optional[Path]:
@@ -877,124 +871,6 @@ class EmojiManager:
         )
         return selected_emoji
 
-    async def replace_an_emoji_by_llm(self, new_emoji: MaiEmoji, *, session_id: str = "") -> bool:
-        """
-        使用 LLM 决策替换一个表情包
-
-        **不校验是否开启表情包偷取**
-
-        Args:
-            new_emoji (MaiEmoji): 新添加的表情包对象
-        Returns:
-            return (bool): 是否成功替换了一个表情包
-        """
-        # sourcery skip: use-getitem-for-re-match-groups
-        probabilities = [1 / (emoji.query_count + 1) for emoji in self.emojis]
-        selected_emojis = random.choices(
-            self.emojis, weights=probabilities, k=min(MAX_EMOJI_FOR_PROMPT, len(self.emojis))
-        )
-        emoji_info_list: list[str] = []
-        for i, emoji in enumerate(selected_emojis):
-            time_str = emoji.register_time.strftime("%Y-%m-%d %H:%M:%S") if emoji.register_time else "未知时间"
-            emoji_info = (
-                f"编号: {i + 1}\n描述: {emoji.description}\n使用次数: {emoji.query_count}\n添加时间: {time_str}\n"
-            )
-            emoji_info_list.append(emoji_info)
-
-        emoji_replace_prompt_template = prompt_manager.get_prompt("emoji_replace")
-        emoji_replace_prompt_template.add_context("nickname", global_config.bot.nickname)
-        emoji_replace_prompt_template.add_context("emoji_num", str(self._emoji_num))
-        emoji_replace_prompt_template.add_context("emoji_num_max", str(global_config.emoji.max_reg_num))
-        emoji_replace_prompt_template.add_context("emoji_list", "\n".join(emoji_info_list))
-        emoji_replace_prompt_template.add_context("description", new_emoji.description or "无描述")
-        emoji_replace_prompt = await prompt_manager.render_prompt(emoji_replace_prompt_template)
-
-        # 替换决策只使用文字描述，优先使用 emoji 任务，未配置时使用 planner。
-        emoji_models = config_manager.get_model_config().model_task_config.emoji.model_list
-        replacement_task_name = "emoji" if any(model_name.strip() for model_name in emoji_models) else "planner"
-        replacement_client = LLMServiceClient(task_name=replacement_task_name, request_type="emoji")
-        decision_result = await replacement_client.generate_response(
-            emoji_replace_prompt,
-            session_id=session_id,
-        )
-        decision = decision_result.response
-        logger.info(f"[决策] 结果: {decision}")
-
-        # 解析决策结果；兼容旧 prompt 的“删除编号X”，实际动作只取消注册。
-        skip_decisions = ("不取消注册", "不删除", "do not unregister", "do not delete", "解除しない", "削除しない")
-        if any(skip_text in decision for skip_text in skip_decisions):
-            logger.info("[决策] 不取消注册任何表情包")
-            return False
-        try:
-            match = re.search(
-                r"(?:取消注册|删除)编号(\d+)|(?:unregister|delete)\s+number\s+(\d+)|番号(\d+)を(?:解除|削除)",
-                decision,
-                re.IGNORECASE,
-            )
-        except Exception as e:
-            logger.error(f"[决策] 解析决策结果时出错: {e}")
-            return False
-        if match:
-            matched_number = next(group for group in match.groups() if group)
-            emoji_index = int(matched_number) - 1  # 转换为0-based索引
-            # 检查索引是否有效
-            if 0 <= emoji_index < len(selected_emojis):
-                emoji_to_unregister = selected_emojis[emoji_index]
-                logger.info(f"[决策] 取消注册表情包: {emoji_to_unregister.description}")
-                if self.unregister_emoji(emoji_to_unregister):
-                    register_status = self.register_emoji_to_db(new_emoji)
-                    if register_status == "registered":
-                        self.emojis.append(new_emoji)
-                        self._emoji_num = len(self.emojis)
-                        logger.info(f"[register_emoji] 成功替换并注册新表情包: {new_emoji.description}")
-                        return True
-                    if register_status == "skipped":
-                        logger.info(f"[register_emoji] Replacement emoji was already registered: {new_emoji.description}")
-                    else:
-                        logger.error(f"[register_emoji] Failed to register replacement emoji: {new_emoji.description}")
-                else:
-                    logger.error("[错误] 取消注册表情包失败，无法完成替换")
-            else:
-                logger.error(f"[决策] 无效的表情包编号: {emoji_index + 1}")
-        else:
-            logger.error("[决策] 未能解析取消注册编号")
-        return False
-
-    async def review_emoji_for_registration(self, target_emoji: MaiEmoji, *, session_id: str = "") -> bool:
-        """注册前审核表情包内容，审核关闭时直接通过。"""
-        if not global_config.emoji.content_filtration:
-            return True
-        if not _is_vlm_task_configured():
-            logger.warning(f"[表情包审查] 已启用内容过滤但未配置 VLM 模型，拒绝注册: {target_emoji.file_name}")
-            return False
-
-        image_format = target_emoji.image_format
-        image_bytes = target_emoji.image_bytes or await asyncio.to_thread(
-            target_emoji.read_image_bytes, target_emoji.full_path
-        )
-        try:
-            image_bytes, image_format, _ = await asyncio.to_thread(
-                ImageUtils.prepare_image_for_vlm, image_bytes, image_format
-            )
-            image_base64 = ImageUtils.image_bytes_to_base64(image_bytes)
-            review_prompt_template = prompt_manager.get_prompt("emoji_content_filtration")
-            review_prompt = await prompt_manager.render_prompt(review_prompt_template)
-            filtration_result = await emoji_manager_vlm.generate_response_for_image(
-                review_prompt,
-                image_base64,
-                image_format,
-                session_id=session_id,
-            )
-            llm_response = filtration_result.response
-        except Exception as e:
-            logger.error(f"[表情包审查] 调用视觉模型审查表情包时出错: {e}")
-            return False
-
-        if "否" in llm_response:
-            logger.warning(f"[表情包审查] 表情包内容不符合要求，拒绝注册: {target_emoji.file_name}")
-            return False
-        return True
-
     async def build_emoji_description(self, target_emoji: MaiEmoji, *, session_id: str = "") -> tuple[bool, MaiEmoji]:
         """
         构建表情包描述
@@ -1028,9 +904,10 @@ class EmojiManager:
                 logger.error(f"[构建描述] 转换动态图片时出错: {e}")
                 return False, target_emoji
 
-            analysis_prompt_template = prompt_manager.get_prompt("emoji_content_analysis")
-            analysis_prompt_template.add_context("image_type", "GIF" if is_animated else "STATIC")
-            analysis_prompt = await prompt_manager.render_prompt(analysis_prompt_template)
+            analysis_prompt = load_prompt(
+                "emoji_content_analysis",
+                image_type="GIF" if is_animated else "STATIC",
+            )
             image_base64 = ImageUtils.image_bytes_to_base64(image_bytes)
             description_result = await emoji_manager_vlm.generate_response_for_image(
                 analysis_prompt,
@@ -1152,7 +1029,7 @@ class EmojiManager:
         )
 
     async def periodic_emoji_maintenance(self) -> None:
-        """Run emoji maintenance tasks periodically."""
+        """Run lightweight emoji integrity maintenance periodically."""
         while True:
             wait_seconds = max(global_config.emoji.check_interval * 60, 0)
             try:
@@ -1163,45 +1040,6 @@ class EmojiManager:
                 self._maintenance_wakeup_event.clear()
 
             _ensure_directories()
-            if global_config.emoji.steal_emoji and (
-                self._emoji_num < global_config.emoji.max_reg_num
-                or (self._emoji_num >= global_config.emoji.max_reg_num and global_config.emoji.do_replace)
-            ):
-                known_paths: set[Path] = set()
-                with get_db_session() as session:
-                    statement = select(Images).filter_by(image_type=ImageType.EMOJI)
-                    for record in session.exec(statement).all():
-                        if not _is_known_emoji_maintenance_record(record):
-                            continue
-                        if record_path := _resolve_existing_emoji_path(record.full_path):
-                            known_paths.add(record_path)
-                logger.info("[emoji_maintenance] Scanning data/emoji for new emojis...")
-                for emoji_file in EMOJI_DIR.iterdir():
-                    if not emoji_file.is_file():
-                        continue
-                    resolved_file = emoji_file.absolute().resolve()
-                    if resolved_file in known_paths:
-                        continue
-                    if not _is_collected_emoji_size_allowed(emoji_file.stat().st_size):
-                        logger.info(
-                            f"[emoji_maintenance] Emoji file exceeds size limit "
-                            f"{global_config.emoji.max_emoji_size_mb:g} MB, skipping: {emoji_file.name}"
-                        )
-                        continue
-                    try:
-                        register_status = await self.register_emoji_by_filename(emoji_file)
-                    except Exception as e:
-                        logger.error(f"[emoji_maintenance] Failed to process {emoji_file.name}: {e}")
-                        register_status = "failed"
-                    if register_status == "registered":
-                        break
-                    if register_status == "skipped":
-                        logger.debug(f"[emoji_maintenance] Emoji already registered, keep file: {emoji_file.name}")
-                    else:
-                        logger.debug(f"[emoji_maintenance] Emoji not registered, keep file: {emoji_file.name}")
-                    # 拒绝替换或处理失败也结束本轮，避免积压文件连续触发模型请求。
-                    break
-
             try:
                 await asyncio.to_thread(self.check_emoji_file_integrity)
             except Exception as e:
@@ -1264,23 +1102,6 @@ class EmojiManager:
             if not desc_success:
                 logger.error(f"[register_emoji] Failed to build emoji description: {file_full_path}")
                 return "failed"
-
-        if not await self.review_emoji_for_registration(target_emoji):
-            self._mark_emoji_vlm_processed(target_emoji)
-            logger.error(f"[register_emoji] Emoji did not pass content review: {file_full_path}")
-            return "failed"
-
-        if self._emoji_num >= global_config.emoji.max_reg_num and global_config.emoji.do_replace:
-            # 已有描述的候选也需要记录处理状态，避免拒绝替换后被维护任务反复选中。
-            await asyncio.to_thread(self._mark_emoji_vlm_processed, target_emoji)
-            logger.warning(
-                f"[register_emoji] Emoji limit {global_config.emoji.max_reg_num} reached, trying replacement"
-            )
-            replaced = await self.replace_an_emoji_by_llm(target_emoji)
-            if not replaced:
-                logger.error("[register_emoji] Failed to replace existing emoji")
-                return "failed"
-            return "registered"
 
         register_status = self.register_emoji_to_db(target_emoji)
         if register_status == "registered":

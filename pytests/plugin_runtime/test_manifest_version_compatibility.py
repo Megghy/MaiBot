@@ -12,7 +12,6 @@ from src.plugin_runtime.compat_policy import (
 )
 from src.plugin_runtime.runner.plugin_loader import PluginLoader
 from src.plugin_runtime.runner.manifest_validator import ManifestValidator, VersionComparator
-from src.plugin_runtime.update_compatibility_notice import _is_host_compatible
 
 
 def _build_manifest() -> Dict[str, Any]:
@@ -74,9 +73,6 @@ def test_patch_compatibility_requires_same_major_and_minor() -> None:
     assert VersionComparator.is_same_major_higher_version("1.1.0", "1.0.9") is False
 
 
-def test_update_notice_uses_same_patch_compatibility_rule() -> None:
-    assert _is_host_compatible("1.0.1", "1.0.0", "1.0.0") is True
-    assert _is_host_compatible("1.1.0", "1.0.0", "1.0.9") is False
 
 
 def test_force_compatibility_loads_plugin_out_of_host_and_sdk_range() -> None:
