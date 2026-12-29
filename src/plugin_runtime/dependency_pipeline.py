@@ -512,8 +512,14 @@ class PluginDependencyPipeline:
             List[str]: 适用于 ``subprocess.run`` 的命令参数列表。
         """
 
-        if shutil.which("uv"):
-            command = ["uv", "pip", "install", "--python", sys.executable]
+        uv_executable = shutil.which("uv")
+        if uv_executable is None:
+            uv_candidate = Path(sys.base_prefix) / ("Scripts/uv.exe" if sys.platform == "win32" else "bin/uv")
+            if uv_candidate.is_file():
+                uv_executable = str(uv_candidate)
+
+        if uv_executable:
+            command = [uv_executable, "pip", "install", "--python", sys.executable]
             if index_url:
                 # uv 会把 pyproject.toml 中的索引与命令行索引合并，需要 --no-config 才能只查这一个源；
                 # 被跳过的 constraint-dependencies 由约束文件显式传入。

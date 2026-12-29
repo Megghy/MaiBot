@@ -13,10 +13,6 @@ def test_runtime_index_preserves_statistics_time_and_avoids_full_scan(tmp_path, 
     monkeypatch.setattr(database, "engine", engine)
     with engine.begin() as connection:
         connection.exec_driver_sql(
-            "CREATE TABLE jargons (id INTEGER PRIMARY KEY, is_jargon INTEGER, is_global INTEGER, "
-            "is_complete INTEGER, count INTEGER)"
-        )
-        connection.exec_driver_sql(
             "CREATE TABLE mai_messages (id INTEGER PRIMARY KEY, session_id TEXT, timestamp DATETIME, "
             "received_at DATETIME)"
         )

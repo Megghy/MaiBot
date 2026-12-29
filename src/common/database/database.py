@@ -74,21 +74,6 @@ _db_initialized = False
 _db_initialize_lock = threading.Lock()
 
 _RUNTIME_PERFORMANCE_INDEXES = (
-    (
-        "ix_jargons_status_count_id",
-        "CREATE INDEX IF NOT EXISTS ix_jargons_status_count_id "
-        "ON jargons (is_jargon, count DESC, id DESC)",
-    ),
-    (
-        "ix_jargons_global_count_id",
-        "CREATE INDEX IF NOT EXISTS ix_jargons_global_count_id "
-        "ON jargons (is_global, count DESC, id DESC)",
-    ),
-    (
-        "ix_jargons_complete_count_id",
-        "CREATE INDEX IF NOT EXISTS ix_jargons_complete_count_id "
-        "ON jargons (is_complete, count DESC, id DESC)",
-    ),
     # WebUI 按聊天流取最新一条消息（聊天流列表、时间线等）依赖该组合索引；
     # 只有 session_id 单列索引时，每组取 max(timestamp) 仍要扫全部行
     (
